@@ -1,0 +1,1393 @@
+import {
+  AfterViewInit,
+  Component,
+  ElementRef,
+  Inject,
+  Input,
+  NgZone,
+  OnChanges,
+  OnDestroy,
+  PLATFORM_ID,
+  signal,
+  SimpleChanges,
+  ViewChild,
+} from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import * as THREE from 'three';
+import * as satellite from 'satellite.js';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { SatelliteAgency, SatelliteLiveState } from '../../../core/models/satellite.model';
+import {
+  CountryGeoRecord,
+  RealTimeWeatherTelemetry,
+} from '../../../core/models/earth-geo.model';
+import { SatelliteTrackerService } from '../../../core/services/satellite-tracker.service';
+import { EarthGeographyService } from '../../../core/services/earth-geography.service';
+import {
+  cartesianToLatLon,
+  computeLocalSolarTime,
+  formatLatLon,
+  latLonToCartesian,
+} from '../../../core/helpers/geo-math.helper';
+import {
+  ATMOSPHERE_FRAGMENT_SHADER,
+  ATMOSPHERE_VERTEX_SHADER,
+  EARTH_DAY_NIGHT_FRAGMENT_SHADER,
+  EARTH_DAY_NIGHT_VERTEX_SHADER,
+} from './earth-shaders';
+import { createSatelliteMesh } from './satellite-mesh.helper';
+
+interface SatelliteSceneNode {
+  state: SatelliteLiveState;
+  group: THREE.Group;
+  hitMesh: THREE.Mesh;
+  orbitLine: THREE.Line;
+  orbitMaterial: THREE.LineBasicMaterial;
+}
+
+interface HoveredSatelliteInfo {
+  name: string;
+  agency: SatelliteAgency;
+  mission: string;
+  orbitType: string;
+  noradId: string;
+  altKm: string;
+  velocityKmS: string;
+  latLon: string;
+  x: number;
+  y: number;
+}
+
+interface GlobeLocationInfo {
+  locationName: string;
+  latDeg: number;
+  lonDeg: number;
+  latLonLabel: string;
+  solarPhase: 'Daylight' | 'Twilight' | 'Night · City Lights On';
+  isNight: boolean;
+  localSolarTime: string;
+  pinned: boolean;
+  weatherLoading?: boolean;
+  weather?: RealTimeWeatherTelemetry | null;
+}
+
+interface CountryLabelMarker {
+  name: string;
+  x: number;
+  y: number;
+}
+
+type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
+
+@Component({
+  selector: 'app-space-globe',
+  standalone: true,
+  imports: [FormsModule],
+  template: `
+    <div
+      class="globe-shell"
+      #globeContainer
+      [class.hovering-sat]="hoveredSat() !== null"
+      aria-label="Interactive 3D Earth globe with real-time day/night illumination, country borders, and satellites"
+    >
+      <div class="globe-top-hud">
+        <div class="hud-left-controls">
+          <div class="hud-pills">
+            <button
+              type="button"
+              class="hud-pill"
+              [class.active]="agencyFilter() === 'ALL'"
+              (click)="setAgencyFilter('ALL')"
+            >
+              All ({{ totalCount() }})
+            </button>
+            <button
+              type="button"
+              class="hud-pill isro"
+              [class.active]="agencyFilter() === 'ISRO'"
+              (click)="setAgencyFilter('ISRO')"
+            >
+              <span class="dot isro-dot"></span> ISRO
+            </button>
+            <button
+              type="button"
+              class="hud-pill global"
+              [class.active]="agencyFilter() === 'GLOBAL'"
+              (click)="setAgencyFilter('GLOBAL')"
+            >
+              <span class="dot global-dot"></span> NASA &amp; Global
+            </button>
+          </div>
+
+          <div class="country-finder">
+            <input
+              type="text"
+              list="country-options"
+              [(ngModel)]="countryQuery"
+              (change)="flyToCountry()"
+              (keydown.enter)="flyToCountry()"
+              placeholder="Locate country (e.g. India)..."
+              aria-label="Locate country on globe"
+            />
+            <datalist id="country-options">
+              @for (name of countryNames(); track name) {
+                <option [value]="name"></option>
+              }
+            </datalist>
+            <button type="button" (click)="flyToCountry()">Go</button>
+          </div>
+        </div>
+
+        <div class="hud-right-controls">
+          <div class="solar-status-pill">
+            <span class="utc-clock">{{ utcClockLabel() }}</span>
+            <span class="divider-dot">·</span>
+            <span>☀ Noon: {{ subsolarLabel() }}</span>
+          </div>
+
+          <button
+            type="button"
+            class="hud-pill speed-pill"
+            (click)="toggleTimeScale()"
+            title="Toggle orbital & solar simulation speed"
+          >
+            {{ timeScale() === 1 ? '1× Real-Time' : '60× Sim' }}
+          </button>
+        </div>
+      </div>
+
+      <div class="country-labels-layer" aria-hidden="true">
+        @for (label of visibleLabels(); track label.name) {
+          <span
+            class="country-label"
+            [style.left.px]="label.x"
+            [style.top.px]="label.y"
+          >
+            {{ label.name }}
+          </span>
+        }
+      </div>
+
+      @if (hoveredSat(); as sat) {
+        <div
+          class="sat-tooltip"
+          [style.left.px]="sat.x"
+          [style.top.px]="sat.y"
+          role="status"
+        >
+          <div class="tooltip-header">
+            <span class="agency-tag" [class.isro-tag]="sat.agency === 'ISRO'">
+              {{ sat.agency }} · {{ sat.orbitType }}
+            </span>
+            <span class="norad-id">NORAD #{{ sat.noradId }}</span>
+          </div>
+          <div class="tooltip-name">{{ sat.name }}</div>
+          <div class="tooltip-mission">{{ sat.mission }}</div>
+          <div class="tooltip-metrics">
+            <div><span>ALT</span><strong>{{ sat.altKm }} km</strong></div>
+            <div><span>VEL</span><strong>{{ sat.velocityKmS }} km/s</strong></div>
+            <div><span>POS</span><strong>{{ sat.latLon }}</strong></div>
+          </div>
+        </div>
+      }
+
+      @if (locationInfo(); as loc) {
+        <div class="location-card" role="status">
+          <div class="loc-header">
+            <div>
+              <span class="loc-phase" [class.night]="loc.isNight">
+                {{ loc.isNight ? '🌙 ' : '☀ ' }}{{ loc.solarPhase }}
+              </span>
+              <h3>{{ loc.locationName }}</h3>
+            </div>
+            @if (loc.pinned) {
+              <button
+                type="button"
+                class="loc-close"
+                aria-label="Unpin location"
+                (click)="clearPinnedLocation()"
+              >
+                ✕
+              </button>
+            }
+          </div>
+
+          <div class="loc-coords">
+            <span>{{ loc.latLonLabel }}</span>
+            <span>Solar Time ~{{ loc.localSolarTime }}</span>
+          </div>
+
+          @if (loc.weatherLoading) {
+            <div class="loc-weather-note">Fetching live local telemetry...</div>
+          } @else if (loc.weather) {
+            <div class="loc-weather-grid">
+              <div>
+                <span>LOCAL TIME</span>
+                <strong>{{ loc.weather.localTimeLabel }} {{ loc.weather.timezoneAbbr }}</strong>
+              </div>
+              <div>
+                <span>TEMP</span>
+                <strong>{{ loc.weather.temperatureC }}°C</strong>
+              </div>
+              <div>
+                <span>CLOUDS</span>
+                <strong>{{ loc.weather.cloudCoverPct }}%</strong>
+              </div>
+              <div>
+                <span>WIND</span>
+                <strong>{{ loc.weather.windSpeedKmh }} km/h</strong>
+              </div>
+            </div>
+          } @else if (!loc.pinned) {
+            <div class="loc-weather-note">Click anywhere on Earth for live weather &amp; telemetry</div>
+          }
+        </div>
+      }
+    </div>
+  `,
+  styles: [
+    `
+      :host {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      .globe-shell {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        min-height: 100%;
+        cursor: grab;
+        border-radius: 0;
+        overflow: hidden;
+        background: radial-gradient(circle at 50% 45%, #111520 0%, #050608 75%);
+      }
+
+      .globe-shell:active {
+        cursor: grabbing;
+      }
+
+      .globe-shell.hovering-sat {
+        cursor: pointer;
+      }
+
+      .globe-top-hud {
+        position: absolute;
+        top: 1rem;
+        left: 1rem;
+        right: 1rem;
+        z-index: 12;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.65rem;
+        pointer-events: none;
+      }
+
+      .hud-left-controls,
+      .hud-right-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        pointer-events: none;
+      }
+
+      .hud-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        pointer-events: auto;
+      }
+
+      .hud-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.38rem;
+        padding: 0.38rem 0.78rem;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(11, 13, 18, 0.84);
+        backdrop-filter: blur(12px);
+        color: #a1a1aa;
+        font: inherit;
+        font-size: 0.74rem;
+        font-weight: 600;
+        cursor: pointer;
+        pointer-events: auto;
+        transition: all 0.18s ease;
+      }
+
+      .hud-pill:hover {
+        color: #f4f4f5;
+        border-color: rgba(255, 255, 255, 0.28);
+      }
+
+      .hud-pill.active {
+        color: #090b0f;
+        background: #f4f4f5;
+        border-color: #f4f4f5;
+      }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+      }
+
+      .isro-dot {
+        background: #f59e0b;
+        box-shadow: 0 0 8px #f59e0b;
+      }
+
+      .global-dot {
+        background: #10b981;
+        box-shadow: 0 0 8px #10b981;
+      }
+
+      .country-finder {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        padding: 0.22rem 0.25rem 0.22rem 0.65rem;
+        border-radius: 8px;
+        background: rgba(11, 13, 18, 0.86);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        backdrop-filter: blur(12px);
+        pointer-events: auto;
+      }
+
+      .country-finder input {
+        width: 175px;
+        background: transparent;
+        border: none;
+        outline: none;
+        color: #f4f4f5;
+        font: inherit;
+        font-size: 0.76rem;
+      }
+
+      .country-finder button {
+        border: none;
+        border-radius: 6px;
+        padding: 0.28rem 0.62rem;
+        background: rgba(255, 255, 255, 0.12);
+        color: #f4f4f5;
+        font: inherit;
+        font-size: 0.72rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .country-finder button:hover {
+        background: #f4f4f5;
+        color: #090b0f;
+      }
+
+      .solar-status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.38rem 0.78rem;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(11, 13, 18, 0.84);
+        backdrop-filter: blur(12px);
+        color: #d4d4d8;
+        font-size: 0.73rem;
+        font-weight: 500;
+        pointer-events: auto;
+      }
+
+      .utc-clock {
+        font-variant-numeric: tabular-nums;
+        color: #10b981;
+        font-weight: 600;
+      }
+
+      .divider-dot {
+        color: #52525b;
+      }
+
+      .country-labels-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 6;
+        pointer-events: none;
+        overflow: hidden;
+      }
+
+      .country-label {
+        position: absolute;
+        transform: translate(-50%, -50%);
+        padding: 0.12rem 0.38rem;
+        border-radius: 4px;
+        background: rgba(6, 7, 9, 0.56);
+        color: rgba(244, 244, 245, 0.86);
+        font-size: 0.66rem;
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        white-space: nowrap;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+      }
+
+      .sat-tooltip {
+        position: absolute;
+        z-index: 22;
+        min-width: 230px;
+        max-width: 280px;
+        padding: 0.75rem 0.9rem;
+        border-radius: 12px;
+        background: rgba(11, 13, 18, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.78);
+        backdrop-filter: blur(14px);
+        pointer-events: none;
+        transform: translate(14px, -50%);
+      }
+
+      .tooltip-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.5rem;
+        margin-bottom: 0.3rem;
+      }
+
+      .agency-tag {
+        padding: 0.14rem 0.48rem;
+        border-radius: 6px;
+        background: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+        font-size: 0.65rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+
+      .agency-tag.isro-tag {
+        background: rgba(245, 158, 11, 0.18);
+        color: #fcd34d;
+      }
+
+      .norad-id {
+        font-size: 0.66rem;
+        color: #71717a;
+      }
+
+      .tooltip-name {
+        font-size: 0.94rem;
+        font-weight: 700;
+        color: #f4f4f5;
+      }
+
+      .tooltip-mission {
+        font-size: 0.75rem;
+        color: #a1a1aa;
+        margin: 0.18rem 0 0.55rem;
+      }
+
+      .tooltip-metrics {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.4rem;
+        padding-top: 0.5rem;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+      }
+
+      .tooltip-metrics span {
+        display: block;
+        font-size: 0.6rem;
+        color: #71717a;
+        letter-spacing: 0.08em;
+      }
+
+      .tooltip-metrics strong {
+        font-size: 0.74rem;
+        color: #f4f4f5;
+      }
+
+      .location-card {
+        position: absolute;
+        left: 1.25rem;
+        bottom: 1.25rem;
+        z-index: 15;
+        min-width: 270px;
+        max-width: 340px;
+        padding: 0.85rem 1rem;
+        border-radius: 12px;
+        background: rgba(11, 13, 18, 0.9);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(14px);
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.68);
+      }
+
+      .loc-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 0.5rem;
+      }
+
+      .loc-phase {
+        display: inline-block;
+        padding: 0.16rem 0.5rem;
+        border-radius: 6px;
+        font-size: 0.66rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        background: rgba(250, 204, 21, 0.14);
+        color: #fde047;
+      }
+
+      .loc-phase.night {
+        background: rgba(245, 158, 11, 0.16);
+        color: #fbbf24;
+      }
+
+      .loc-header h3 {
+        margin: 0.35rem 0 0;
+        font-size: 1rem;
+        color: #f4f4f5;
+      }
+
+      .loc-close {
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: transparent;
+        color: #a1a1aa;
+        border-radius: 6px;
+        width: 24px;
+        height: 24px;
+        cursor: pointer;
+        font-size: 0.72rem;
+      }
+
+      .loc-coords {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-top: 0.45rem;
+        font-size: 0.74rem;
+        color: #a1a1aa;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .loc-weather-note {
+        margin-top: 0.55rem;
+        padding-top: 0.5rem;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 0.72rem;
+        color: #71717a;
+      }
+
+      .loc-weather-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.5rem 0.75rem;
+        margin-top: 0.6rem;
+        padding-top: 0.55rem;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+      }
+
+      .loc-weather-grid span {
+        display: block;
+        font-size: 0.6rem;
+        color: #71717a;
+        letter-spacing: 0.07em;
+      }
+
+      .loc-weather-grid strong {
+        font-size: 0.76rem;
+        color: #f4f4f5;
+      }
+    `,
+  ],
+})
+export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy {
+  @ViewChild('globeContainer', { static: true })
+  private containerRef!: ElementRef<HTMLDivElement>;
+
+  @Input() autoRotate = true;
+
+  readonly hoveredSat = signal<HoveredSatelliteInfo | null>(null);
+  readonly locationInfo = signal<GlobeLocationInfo | null>(null);
+  readonly visibleLabels = signal<CountryLabelMarker[]>([]);
+  readonly countryNames = signal<string[]>([]);
+  readonly agencyFilter = signal<AgencyFilter>('ALL');
+  readonly timeScale = signal<number>(1);
+  readonly totalCount = signal<number>(0);
+  readonly utcClockLabel = signal<string>('');
+  readonly subsolarLabel = signal<string>('');
+
+  countryQuery = '';
+
+  private readonly earthRadius = 1.35;
+  private readonly isBrowser: boolean;
+
+  private renderer?: THREE.WebGLRenderer;
+  private scene?: THREE.Scene;
+  private camera?: THREE.PerspectiveCamera;
+  private controls?: OrbitControls;
+  private earthMesh?: THREE.Mesh;
+  private earthShaderMat?: THREE.ShaderMaterial;
+  private atmosphereMat?: THREE.ShaderMaterial;
+  private cloudsMesh?: THREE.Mesh;
+  private terminatorRing?: THREE.LineLoop;
+  private subsolarBeacon?: THREE.Mesh;
+  private starsPoints?: THREE.Points;
+  private borderMat?: THREE.LineBasicMaterial;
+  private readonly texturesToDispose: THREE.Texture[] = [];
+
+  private countries: CountryGeoRecord[] = [];
+  private satNodes: SatelliteSceneNode[] = [];
+  private visibleHitMeshes: THREE.Mesh[] = [];
+  private hoveredNode: SatelliteSceneNode | null = null;
+  private pinnedLocation: GlobeLocationInfo | null = null;
+  private lastHoverLocKey = '';
+
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2(-99, -99);
+  private pointerPx = { x: 0, y: 0 };
+  private pointerDownPx = { x: 0, y: 0 };
+  private isPointerInside = false;
+  private pointerDirty = false;
+
+  // Reusable scratch objects to prevent per-frame GC allocations
+  private readonly _sunVec = new THREE.Vector3();
+  private readonly _camDir = new THREE.Vector3();
+  private readonly _labelVec = new THREE.Vector3();
+  private readonly _zAxis = new THREE.Vector3(0, 0, 1);
+  private readonly _terminatorQuat = new THREE.Quaternion();
+  private readonly _lastLabelCamPos = new THREE.Vector3(999, 999, 999);
+
+  private simBaseWallMs = Date.now();
+  private simBaseEpochMs = Date.now();
+  private lastSatUpdateMs = 0;
+  private lastOrbitRefreshMs = 0;
+  private lastSolarUpdateMs = 0;
+  private lastHudClockMs = 0;
+  private lastHoverCheckMs = 0;
+
+  private cameraFlyTarget?: THREE.Vector3;
+  private animationFrameId?: number;
+  private resizeObserver?: ResizeObserver;
+
+  private onPointerDownRef?: (e: PointerEvent) => void;
+  private onPointerMoveRef?: (e: PointerEvent) => void;
+  private onPointerUpRef?: (e: PointerEvent) => void;
+  private onPointerLeaveRef?: () => void;
+
+  constructor(
+    @Inject(PLATFORM_ID) platformId: object,
+    private _ngZone: NgZone,
+    private _satTracker: SatelliteTrackerService,
+    private _earthGeo: EarthGeographyService
+  ) {
+    this.isBrowser = isPlatformBrowser(platformId);
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['autoRotate'] && this.controls) {
+      this.controls.autoRotate = this.autoRotate && !this.hoveredNode && !this.pinnedLocation;
+    }
+  }
+
+  ngAfterViewInit(): void {
+    if (!this.isBrowser) return;
+
+    this._ngZone.runOutsideAngular(() => {
+      this.initScene();
+      this.initSatellites();
+      this.bindPointerEvents();
+      this.animate();
+    });
+
+    this.loadGeography();
+    this._satTracker.refreshLiveIssTle().subscribe((tle) => {
+      if (!tle) return;
+      const issNode = this.satNodes.find((n) => n.state.entry.noradId === '25544');
+      if (!issNode) return;
+      issNode.state = this._satTracker.buildState({
+        ...issNode.state.entry,
+        tle1: tle.line1,
+        tle2: tle.line2,
+      });
+      this.rebuildOrbitLine(issNode, this.getSimulationDate());
+    });
+  }
+
+  setAgencyFilter(filter: AgencyFilter): void {
+    this.agencyFilter.set(filter);
+    this.visibleHitMeshes = [];
+
+    for (const node of this.satNodes) {
+      const visible =
+        filter === 'ALL' ||
+        (filter === 'ISRO' && node.state.entry.agency === 'ISRO') ||
+        (filter === 'GLOBAL' && node.state.entry.agency !== 'ISRO');
+      node.group.visible = visible;
+      node.orbitLine.visible = visible;
+      if (visible) {
+        this.visibleHitMeshes.push(node.hitMesh);
+      }
+    }
+
+    if (this.hoveredNode && !this.hoveredNode.group.visible) {
+      this.clearHover();
+    }
+  }
+
+  toggleTimeScale(): void {
+    const nowWall = Date.now();
+    this.simBaseEpochMs = this.getSimulationDate().getTime();
+    this.simBaseWallMs = nowWall;
+    this.timeScale.set(this.timeScale() === 1 ? 60 : 1);
+  }
+
+  flyToCountry(): void {
+    const query = this.countryQuery.trim().toLowerCase();
+    if (!query || !this.camera || !this.controls) return;
+
+    const match =
+      this.countries.find((c) => c.name.toLowerCase() === query) ??
+      this.countries.find((c) => c.displayName.toLowerCase() === query) ??
+      this.countries.find((c) => c.name.toLowerCase().includes(query));
+    if (!match) return;
+
+    const zoomDistance = match.areaScore > 250 ? 2.6 : 2.05;
+    this.cameraFlyTarget = new THREE.Vector3(
+      match.unitX * zoomDistance,
+      match.unitY * zoomDistance,
+      match.unitZ * zoomDistance
+    );
+
+    this.inspectEarthCoordinate(match.centroidLat, match.centroidLon, true, match.displayName);
+  }
+
+  clearPinnedLocation(): void {
+    this.pinnedLocation = null;
+    this.locationInfo.set(null);
+    if (this.controls) {
+      this.controls.autoRotate = this.autoRotate;
+    }
+  }
+
+  private getSimulationDate(): Date {
+    const elapsedWall = Date.now() - this.simBaseWallMs;
+    return new Date(this.simBaseEpochMs + elapsedWall * this.timeScale());
+  }
+
+  private initScene(): void {
+    const container = this.containerRef.nativeElement;
+    const width = container.clientWidth || 900;
+    const height = container.clientHeight || 640;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 140);
+
+    const initialDir = latLonToCartesian(20, 72, 1);
+    this.camera.position.set(initialDir.x * 3.1, initialDir.y * 3.1, initialDir.z * 3.1);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
+    container.appendChild(this.renderer.domElement);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.06;
+    this.controls.enablePan = false;
+    this.controls.minDistance = 1.48;
+    this.controls.maxDistance = 6.5;
+    this.controls.zoomSpeed = 0.85;
+    this.controls.rotateSpeed = 0.6;
+    this.controls.autoRotate = this.autoRotate;
+    this.controls.autoRotateSpeed = 0.25;
+
+    const sunNow = this._earthGeo.getSubsolarPoint(new Date());
+    this._sunVec.set(sunNow.direction.x, sunNow.direction.y, sunNow.direction.z).normalize();
+
+    const ambientLight = new THREE.AmbientLight(0xd4d4d8, 0.55);
+    const satSunLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    satSunLight.position.copy(this._sunVec).multiplyScalar(12);
+    this.scene.add(ambientLight, satSunLight);
+
+    const maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
+    const loader = new THREE.TextureLoader();
+
+    const loadTex = (path: string, srgb = false): THREE.Texture => {
+      const tex = loader.load(path);
+      if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = maxAniso;
+      this.texturesToDispose.push(tex);
+      return tex;
+    };
+
+    const dayMap = loadTex('assets/textures/earth_day_4096.jpg', true);
+    const nightMap = loadTex('assets/textures/earth_night_4096.jpg', true);
+    const specularMap = loadTex('assets/textures/earth_specular_2048.jpg');
+    const normalMap = loadTex('assets/textures/earth_normal_2048.jpg');
+    const cloudsMap = loadTex('assets/textures/earth_clouds_1024.png');
+
+    this.earthShaderMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uDayMap: { value: dayMap },
+        uNightMap: { value: nightMap },
+        uSpecularMap: { value: specularMap },
+        uNormalMap: { value: normalMap },
+        uSunDirection: { value: this._sunVec.clone() },
+      },
+      vertexShader: EARTH_DAY_NIGHT_VERTEX_SHADER,
+      fragmentShader: EARTH_DAY_NIGHT_FRAGMENT_SHADER,
+    });
+
+    this.earthMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(this.earthRadius, 96, 96),
+      this.earthShaderMat
+    );
+    this.scene.add(this.earthMesh);
+
+    this.cloudsMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(this.earthRadius * 1.008, 64, 64),
+      new THREE.MeshLambertMaterial({
+        map: cloudsMap,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      })
+    );
+    this.scene.add(this.cloudsMesh);
+
+    this.atmosphereMat = new THREE.ShaderMaterial({
+      uniforms: { uSunDirection: { value: this._sunVec.clone() } },
+      vertexShader: ATMOSPHERE_VERTEX_SHADER,
+      fragmentShader: ATMOSPHERE_FRAGMENT_SHADER,
+      blending: THREE.AdditiveBlending,
+      side: THREE.BackSide,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.scene.add(
+      new THREE.Mesh(new THREE.SphereGeometry(this.earthRadius * 1.038, 64, 64), this.atmosphereMat)
+    );
+
+    this.terminatorRing = this.createTerminatorLine(this._sunVec);
+    this.scene.add(this.terminatorRing);
+
+    this.subsolarBeacon = new THREE.Mesh(
+      new THREE.SphereGeometry(0.018, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    );
+    this.subsolarBeacon.position.copy(this._sunVec).multiplyScalar(this.earthRadius * 1.015);
+    this.scene.add(this.subsolarBeacon);
+
+    this.starsPoints = this.createStarfield();
+    this.scene.add(this.starsPoints);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+  }
+
+  private loadGeography(): void {
+    this._earthGeo.getCountries().subscribe((records) => {
+      this.countries = records;
+      this.countryNames.set(records.map((r) => r.name).sort((a, b) => a.localeCompare(b)));
+
+      if (!this.scene || records.length === 0) return;
+
+      const borderVertices = this._earthGeo.buildBorderVertices(
+        records,
+        this.earthRadius * 1.0022
+      );
+      const borderGeo = new THREE.BufferGeometry();
+      borderGeo.setAttribute('position', new THREE.BufferAttribute(borderVertices, 3));
+      this.borderMat = new THREE.LineBasicMaterial({
+        color: 0xe4e4e7,
+        transparent: true,
+        opacity: 0.28,
+      });
+      this.scene.add(new THREE.LineSegments(borderGeo, this.borderMat));
+      this._lastLabelCamPos.set(999, 999, 999);
+    });
+  }
+
+  private initSatellites(): void {
+    if (!this.scene) return;
+
+    const states = this._satTracker.getInitialSatellites();
+    this._ngZone.run(() => this.totalCount.set(states.length));
+    const now = this.getSimulationDate();
+    const gmst = satellite.gstime(now);
+
+    for (const state of states) {
+      const satGroup = createSatelliteMesh(state.entry.colorHex);
+      const hitMesh = satGroup.getObjectByName('hitCollider') as THREE.Mesh;
+
+      const orbitPoints = this._satTracker
+        .computeOrbitPoints(state, now, this.earthRadius, 96)
+        .map((p) => new THREE.Vector3(p.x, p.y, p.z));
+      if (orbitPoints.length > 0) {
+        orbitPoints.push(orbitPoints[0].clone());
+      }
+
+      const orbitGeo = new THREE.BufferGeometry().setFromPoints(orbitPoints);
+      const orbitMat = new THREE.LineBasicMaterial({
+        color: state.entry.colorHex,
+        transparent: true,
+        opacity: 0.14,
+      });
+      const orbitLine = new THREE.Line(orbitGeo, orbitMat);
+
+      this.scene.add(orbitLine, satGroup);
+
+      const node: SatelliteSceneNode = {
+        state,
+        group: satGroup,
+        hitMesh,
+        orbitLine,
+        orbitMaterial: orbitMat,
+      };
+      this.positionSatelliteNode(node, now, gmst);
+      this.satNodes.push(node);
+      this.visibleHitMeshes.push(hitMesh);
+    }
+  }
+
+  private createTerminatorLine(sunDir: THREE.Vector3): THREE.LineLoop {
+    const segments = 128;
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < segments; i++) {
+      const angle = (i / segments) * Math.PI * 2;
+      pts.push(
+        new THREE.Vector3(
+          Math.cos(angle) * this.earthRadius * 1.004,
+          Math.sin(angle) * this.earthRadius * 1.004,
+          0
+        )
+      );
+    }
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    const mat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.42,
+    });
+    const ring = new THREE.LineLoop(geo, mat);
+    this._terminatorQuat.setFromUnitVectors(this._zAxis, sunDir);
+    ring.quaternion.copy(this._terminatorQuat);
+    return ring;
+  }
+
+  private positionSatelliteNode(node: SatelliteSceneNode, simDate: Date, gmst: number): void {
+    if (!this._satTracker.propagateAt(node.state, simDate, gmst)) return;
+
+    const pos = this._satTracker.geodeticToCartesian(
+      node.state.latDeg,
+      node.state.lonDeg,
+      node.state.altKm,
+      this.earthRadius
+    );
+    node.group.position.set(pos.x, pos.y, pos.z);
+    node.group.lookAt(0, 0, 0);
+  }
+
+  private rebuildOrbitLine(node: SatelliteSceneNode, simDate: Date): void {
+    const pts = this._satTracker
+      .computeOrbitPoints(node.state, simDate, this.earthRadius, 96)
+      .map((p) => new THREE.Vector3(p.x, p.y, p.z));
+    if (pts.length > 0) {
+      pts.push(pts[0].clone());
+    }
+    node.orbitLine.geometry.dispose();
+    node.orbitLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+  }
+
+  private createStarfield(): THREE.Points {
+    const count = 1400;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const radius = 18 + Math.random() * 28;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      positions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
+      positions[i * 3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
+      positions[i * 3 + 2] = radius * Math.cos(phi);
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    return new THREE.Points(
+      geometry,
+      new THREE.PointsMaterial({ color: 0xe4e4e7, size: 0.055, transparent: true, opacity: 0.8 })
+    );
+  }
+
+  private bindPointerEvents(): void {
+    const el = this.containerRef.nativeElement;
+
+    this.onPointerDownRef = (e: PointerEvent) => {
+      this.pointerDownPx = { x: e.clientX, y: e.clientY };
+      this.cameraFlyTarget = undefined;
+    };
+
+    this.onPointerMoveRef = (e: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      this.pointerPx = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      this.isPointerInside = true;
+      this.pointerDirty = true;
+    };
+
+    this.onPointerUpRef = (e: PointerEvent) => {
+      const moved = Math.hypot(e.clientX - this.pointerDownPx.x, e.clientY - this.pointerDownPx.y);
+      if (moved > 5 || !this.camera || !this.earthMesh) return;
+      if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
+
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      const hits = this.raycaster.intersectObject(this.earthMesh, false);
+      if (hits.length === 0) return;
+
+      const p = hits[0].point;
+      const { latDeg, lonDeg } = cartesianToLatLon(p.x, p.y, p.z);
+      this._ngZone.run(() => this.inspectEarthCoordinate(latDeg, lonDeg, true));
+    };
+
+    this.onPointerLeaveRef = () => {
+      this.isPointerInside = false;
+      this.pointerDirty = false;
+      this.lastHoverLocKey = '';
+      this.clearHover();
+      if (!this.pinnedLocation && this.locationInfo() !== null) {
+        this._ngZone.run(() => this.locationInfo.set(null));
+      }
+    };
+
+    el.addEventListener('pointerdown', this.onPointerDownRef);
+    el.addEventListener('pointermove', this.onPointerMoveRef);
+    el.addEventListener('pointerup', this.onPointerUpRef);
+    el.addEventListener('pointerleave', this.onPointerLeaveRef);
+  }
+
+  private inspectEarthCoordinate(
+    latDeg: number,
+    lonDeg: number,
+    pinAndFetchWeather: boolean,
+    explicitName?: string
+  ): void {
+    const country = explicitName
+      ? null
+      : this._earthGeo.findCountryAt(this.countries, latDeg, lonDeg);
+    const locationName = explicitName ?? country?.displayName ?? 'Open Ocean / International Waters';
+
+    const simDate = this.getSimulationDate();
+    const ptVec = latLonToCartesian(latDeg, lonDeg, 1);
+    const sunDot =
+      ptVec.x * this._sunVec.x + ptVec.y * this._sunVec.y + ptVec.z * this._sunVec.z;
+
+    let solarPhase: GlobeLocationInfo['solarPhase'] = 'Daylight';
+    let isNight = false;
+    if (sunDot < -0.06) {
+      solarPhase = 'Night · City Lights On';
+      isNight = true;
+    } else if (sunDot < 0.08) {
+      solarPhase = 'Twilight';
+      isNight = sunDot < 0;
+    }
+
+    const localSolarTime = computeLocalSolarTime(simDate, lonDeg);
+    const latLonLabel = formatLatLon(latDeg, lonDeg, 2);
+
+    if (!pinAndFetchWeather) {
+      const hoverKey = `${locationName}|${solarPhase}|${localSolarTime}|${latDeg.toFixed(1)},${lonDeg.toFixed(1)}`;
+      if (hoverKey === this.lastHoverLocKey) return;
+      this.lastHoverLocKey = hoverKey;
+    }
+
+    const info: GlobeLocationInfo = {
+      locationName,
+      latDeg,
+      lonDeg,
+      latLonLabel,
+      solarPhase,
+      isNight,
+      localSolarTime,
+      pinned: pinAndFetchWeather,
+      weatherLoading: pinAndFetchWeather,
+      weather: null,
+    };
+
+    if (pinAndFetchWeather) {
+      this.pinnedLocation = info;
+      if (this.controls) this.controls.autoRotate = false;
+      this.locationInfo.set(info);
+
+      this._earthGeo.fetchRealTimeWeather(latDeg, lonDeg).subscribe((weather) => {
+        if (this.pinnedLocation?.latDeg === latDeg && this.pinnedLocation?.lonDeg === lonDeg) {
+          const updated: GlobeLocationInfo = { ...info, weatherLoading: false, weather };
+          this.pinnedLocation = updated;
+          this.locationInfo.set(updated);
+        }
+      });
+    } else {
+      this._ngZone.run(() => this.locationInfo.set(info));
+    }
+  }
+
+  private updateHoverRaycast(): void {
+    if (!this.isPointerInside || !this.camera) return;
+
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const satHits = this.raycaster.intersectObjects(this.visibleHitMeshes, false);
+
+    if (satHits.length > 0) {
+      const hitObj = satHits[0].object as THREE.Mesh;
+      const matched = this.satNodes.find((n) => n.hitMesh === hitObj) ?? null;
+      if (matched) {
+        if (this.hoveredNode && this.hoveredNode !== matched) {
+          this.hoveredNode.group.scale.setScalar(1);
+          this.hoveredNode.orbitMaterial.opacity = 0.14;
+        }
+
+        this.hoveredNode = matched;
+        matched.group.scale.setScalar(1.6);
+        matched.orbitMaterial.opacity = 0.92;
+        if (this.controls) this.controls.autoRotate = false;
+
+        const { entry, altKm, velocityKmS, latDeg, lonDeg } = matched.state;
+        const containerWidth = this.containerRef.nativeElement.clientWidth || 900;
+
+        this._ngZone.run(() =>
+          this.hoveredSat.set({
+            name: entry.name,
+            agency: entry.agency,
+            mission: entry.mission,
+            orbitType: entry.orbitType,
+            noradId: entry.noradId,
+            altKm: Math.round(altKm).toLocaleString(),
+            velocityKmS: velocityKmS.toFixed(2),
+            latLon: formatLatLon(latDeg, lonDeg, 1),
+            x: Math.min(this.pointerPx.x, Math.max(40, containerWidth - 275)),
+            y: Math.max(90, this.pointerPx.y),
+          })
+        );
+        return;
+      }
+    }
+
+    this.clearHover();
+
+    if (!this.pinnedLocation && this.earthMesh) {
+      const earthHits = this.raycaster.intersectObject(this.earthMesh, false);
+      if (earthHits.length > 0) {
+        const p = earthHits[0].point;
+        const { latDeg, lonDeg } = cartesianToLatLon(p.x, p.y, p.z);
+        this.inspectEarthCoordinate(latDeg, lonDeg, false);
+      } else if (this.locationInfo() !== null) {
+        this.lastHoverLocKey = '';
+        this._ngZone.run(() => this.locationInfo.set(null));
+      }
+    }
+  }
+
+  private clearHover(): void {
+    if (this.hoveredNode) {
+      this.hoveredNode.group.scale.setScalar(1);
+      this.hoveredNode.orbitMaterial.opacity = 0.14;
+      this.hoveredNode = null;
+    }
+    if (this.controls) {
+      this.controls.autoRotate = this.autoRotate && !this.pinnedLocation;
+    }
+    if (this.hoveredSat() !== null) {
+      this._ngZone.run(() => this.hoveredSat.set(null));
+    }
+  }
+
+  private updateCountryLabels(): void {
+    if (!this.camera || this.countries.length === 0) return;
+
+    const container = this.containerRef.nativeElement;
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (!width || !height) return;
+
+    const camPos = this.camera.position;
+    const camDist = camPos.length();
+    this._camDir.copy(camPos).normalize();
+
+    const zoomedIn = camDist < 2.7;
+    const deepZoom = camDist < 2.05;
+    const maxLabels = deepZoom ? 32 : zoomedIn ? 26 : 18;
+    const labelRadius = this.earthRadius * 1.006;
+    const labels: CountryLabelMarker[] = [];
+
+    for (const country of this.countries) {
+      if (!zoomedIn && !country.isMajor) continue;
+      if (zoomedIn && !deepZoom && country.areaScore < 18 && !country.isMajor) continue;
+
+      const dot =
+        country.unitX * this._camDir.x +
+        country.unitY * this._camDir.y +
+        country.unitZ * this._camDir.z;
+      if (dot < 0.28) continue;
+
+      this._labelVec
+        .set(country.unitX * labelRadius, country.unitY * labelRadius, country.unitZ * labelRadius)
+        .project(this.camera);
+      if (this._labelVec.z > 1) continue;
+
+      const sx = (this._labelVec.x * 0.5 + 0.5) * width;
+      const sy = (-this._labelVec.y * 0.5 + 0.5) * height;
+      if (sx < 40 || sx > width - 40 || sy < 56 || sy > height - 40) continue;
+
+      let overlaps = false;
+      for (const existing of labels) {
+        if (Math.abs(existing.x - sx) < 76 && Math.abs(existing.y - sy) < 22) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+
+      labels.push({ name: country.displayName, x: sx, y: sy });
+      if (labels.length >= maxLabels) break;
+    }
+
+    this._ngZone.run(() => this.visibleLabels.set(labels));
+  }
+
+  private animate = (): void => {
+    this.animationFrameId = requestAnimationFrame(this.animate);
+    if (!this.renderer || !this.scene || !this.camera) return;
+
+    const nowWall = Date.now();
+    const simDate = this.getSimulationDate();
+    const accelerated = this.timeScale() > 1;
+
+    // Update Sun direction every frame when fast-forwarding, or once per second in real-time
+    if (accelerated || nowWall - this.lastSolarUpdateMs > 1000) {
+      this.lastSolarUpdateMs = nowWall;
+      const gmst = satellite.gstime(simDate);
+      const sun = this._earthGeo.getSubsolarPoint(simDate, gmst);
+      this._sunVec.set(sun.direction.x, sun.direction.y, sun.direction.z).normalize();
+
+      if (this.earthShaderMat) {
+        this.earthShaderMat.uniforms['uSunDirection'].value.copy(this._sunVec);
+      }
+      if (this.atmosphereMat) {
+        this.atmosphereMat.uniforms['uSunDirection'].value.copy(this._sunVec);
+      }
+      if (this.terminatorRing) {
+        this._terminatorQuat.setFromUnitVectors(this._zAxis, this._sunVec);
+        this.terminatorRing.quaternion.copy(this._terminatorQuat);
+      }
+      if (this.subsolarBeacon) {
+        this.subsolarBeacon.position.copy(this._sunVec).multiplyScalar(this.earthRadius * 1.015);
+      }
+
+      if (nowWall - this.lastHudClockMs > 900) {
+        this.lastHudClockMs = nowWall;
+        const clock = simDate.toISOString().slice(11, 19) + ' UTC';
+        const subsolar = formatLatLon(sun.latDeg, sun.lonDeg, 1);
+        this._ngZone.run(() => {
+          this.utcClockLabel.set(clock);
+          this.subsolarLabel.set(subsolar);
+        });
+      }
+    }
+
+    if (this.cameraFlyTarget) {
+      this.camera.position.lerp(this.cameraFlyTarget, 0.08);
+      if (this.camera.position.distanceTo(this.cameraFlyTarget) < 0.03) {
+        this.cameraFlyTarget = undefined;
+      }
+    }
+
+    // Propagate satellite positions every frame in 60× mode, or at 10Hz in 1× real-time
+    if (accelerated || nowWall - this.lastSatUpdateMs >= 100) {
+      this.lastSatUpdateMs = nowWall;
+      const gmst = satellite.gstime(simDate);
+      for (const node of this.satNodes) {
+        this.positionSatelliteNode(node, simDate, gmst);
+      }
+    }
+
+    if (accelerated && nowWall - this.lastOrbitRefreshMs > 2500) {
+      this.lastOrbitRefreshMs = nowWall;
+      for (const node of this.satNodes) {
+        this.rebuildOrbitLine(node, simDate);
+      }
+    }
+
+    if (this.cloudsMesh) {
+      this.cloudsMesh.rotation.y += 0.00018;
+    }
+
+    this.controls?.update();
+
+    if (this._lastLabelCamPos.distanceToSquared(this.camera.position) > 1e-6) {
+      this._lastLabelCamPos.copy(this.camera.position);
+      if (this.borderMat) {
+        this.borderMat.opacity = this.camera.position.length() < 2.2 ? 0.48 : 0.28;
+      }
+      this.updateCountryLabels();
+    }
+
+    if (this.pointerDirty || (this.hoveredNode && nowWall - this.lastHoverCheckMs > 120)) {
+      this.pointerDirty = false;
+      this.lastHoverCheckMs = nowWall;
+      this.updateHoverRaycast();
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private handleResize(): void {
+    if (!this.renderer || !this.camera) return;
+    const container = this.containerRef.nativeElement;
+    const width = container.clientWidth || 900;
+    const height = container.clientHeight || 640;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+    this._lastLabelCamPos.set(999, 999, 999);
+  }
+
+  ngOnDestroy(): void {
+    if (this.animationFrameId !== undefined) {
+      cancelAnimationFrame(this.animationFrameId);
+    }
+    this.resizeObserver?.disconnect();
+
+    const el = this.containerRef.nativeElement;
+    if (this.onPointerDownRef) el.removeEventListener('pointerdown', this.onPointerDownRef);
+    if (this.onPointerMoveRef) el.removeEventListener('pointermove', this.onPointerMoveRef);
+    if (this.onPointerUpRef) el.removeEventListener('pointerup', this.onPointerUpRef);
+    if (this.onPointerLeaveRef) el.removeEventListener('pointerleave', this.onPointerLeaveRef);
+
+    this.controls?.dispose();
+    for (const tex of this.texturesToDispose) {
+      tex.dispose();
+    }
+    this.scene?.traverse((obj) => {
+      if (
+        obj instanceof THREE.Mesh ||
+        obj instanceof THREE.Points ||
+        obj instanceof THREE.Line ||
+        obj instanceof THREE.LineSegments
+      ) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material.dispose();
+        }
+      }
+    });
+    this.renderer?.dispose();
+  }
+}

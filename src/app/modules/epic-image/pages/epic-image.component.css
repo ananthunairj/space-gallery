@@ -1,0 +1,171 @@
+.epic-page {
+  max-width: 1280px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 2.25rem 2rem 4rem;
+}
+
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 1.5rem;
+  margin-bottom: 1.75rem;
+}
+
+.back-link {
+  display: inline-block;
+  margin-bottom: 0.65rem;
+  color: #a1a1aa;
+  text-decoration: none;
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+
+.back-link:hover {
+  color: #f4f4f5;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(1.85rem, 3vw, 2.55rem);
+  letter-spacing: -0.02em;
+}
+
+.page-header p {
+  margin: 0.4rem 0 0;
+  color: #8b92a1;
+}
+
+.date-control {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.date-control label {
+  font-size: 0.74rem;
+  color: #8b92a1;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+input[type='date'] {
+  padding: 0.58rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #11131a;
+  color: #f4f4f5;
+  font: inherit;
+}
+
+.status-text {
+  color: #8b92a1;
+}
+
+.available-dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+  margin-bottom: 1.5rem;
+  padding: 0.85rem 1.1rem;
+  border-radius: 12px;
+  background: #0d0f14;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dates-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #a1a1aa;
+}
+
+.date-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.date-pill {
+  padding: 0.38rem 0.82rem;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #141720;
+  color: #a1a1aa;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.date-pill:hover {
+  color: #f4f4f5;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.date-pill.active {
+  color: #090b0f;
+  background: #f4f4f5;
+  border-color: #f4f4f5;
+  font-weight: 600;
+}
+
+.error {
+  color: #fca5a5;
+}
+
+.image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 1.25rem;
+  margin-top: 1.5rem;
+}
+
+.earth-card {
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0d0f14;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: transform 0.22s ease, border-color 0.22s ease;
+}
+
+.earth-card:hover {
+  transform: translateY(-4px);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.earth-card img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  display: block;
+  background: #050608;
+}
+
+.earth-meta {
+  padding: 1rem 1.1rem 1.15rem;
+}
+
+.earth-meta h3 {
+  margin: 0 0 0.35rem;
+  font-size: 0.98rem;
+  color: #f4f4f5;
+}
+
+.earth-meta p {
+  margin: 0 0 0.65rem;
+  color: #8b92a1;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.earth-meta span {
+  font-size: 0.74rem;
+  color: #10b981;
+  font-weight: 500;
+}

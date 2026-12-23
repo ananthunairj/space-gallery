@@ -1,0 +1,64 @@
+<main class="epic-page">
+  <div class="page-header">
+    <div>
+      <a class="back-link" routerLink="/">← Back to Space Gallery</a>
+      <h1>Earth Observatory</h1>
+      <p>
+        Full-disk sunlit Earth imagery captured from deep-space orbit. Captures are available from
+        6 days prior to today ({{ maxAvailableDate }} and earlier).
+      </p>
+    </div>
+
+    <div class="date-control">
+      <label for="image-date">Observation Date (up to {{ maxAvailableDate }})</label>
+      <input
+        id="image-date"
+        type="date"
+        [value]="selectedDate()"
+        [max]="maxAvailableDate"
+        (change)="onDateChange($event)"
+      />
+    </div>
+  </div>
+
+  <div class="available-dates" aria-label="Available observation dates">
+    <span class="dates-label">Available Dates:</span>
+    <div class="date-pills">
+      @for (date of availableDates(); track date) {
+        <button
+          type="button"
+          class="date-pill"
+          [class.active]="selectedDate() === date"
+          (click)="selectDate(date)"
+        >
+          {{ date }}
+        </button>
+      }
+    </div>
+  </div>
+
+  @if (loading()) {
+    <p class="status-text" role="status">Streaming orbital Earth captures...</p>
+  }
+
+  @if (errorMessage()) {
+    <p class="error" role="alert">{{ errorMessage() }}</p>
+  }
+
+  @if (!loading() && !errorMessage() && images().length === 0) {
+    <p class="status-text">No captures available for {{ selectedDate() }}. Select another date above.</p>
+  }
+
+  <section class="image-grid" aria-label="Earth imagery">
+    @for (item of images(); track item.id) {
+      <article class="earth-card">
+        <img [src]="item.imageUrl" [alt]="item.title" loading="lazy" decoding="async" />
+        <div class="earth-meta">
+          <h3>{{ item.title }}</h3>
+          <p>{{ item.description }}</p>
+          <span>{{ item.date }}</span>
+        </div>
+      </article>
+    }
+  </section>
+</main>

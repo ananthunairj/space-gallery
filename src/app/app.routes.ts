@@ -1,7 +1,21 @@
 import { Routes } from '@angular/router';
-import { EpicImageComponent } from './modules/epic-image/components/epic-image.component';
+import { GlobePageComponent } from './modules/globe/pages/globe-page.component';
 
 export const routes: Routes = [
-  { path: 'epic-image', component: EpicImageComponent },
-  { path: '', pathMatch: 'full', redirectTo: '' }
+  { path: '', component: GlobePageComponent },
+  {
+    path: 'cosmos',
+    loadComponent: () =>
+      import('./modules/cosmos/pages/cosmos-feed.component').then(
+        (m) => m.CosmosFeedComponent
+      ),
+  },
+  {
+    path: 'epic-image',
+    loadComponent: () =>
+      import('./modules/epic-image/pages/epic-image.component').then(
+        (m) => m.EpicImageComponent
+      ),
+  },
+  { path: '**', redirectTo: '' },
 ];
