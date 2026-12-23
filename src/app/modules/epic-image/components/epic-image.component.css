@@ -1,0 +1,36 @@
+.epic-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 2rem;
+}
+
+.back-link {
+  display: inline-block;
+  margin-bottom: 1rem;
+}
+
+label {
+  display: block;
+  margin: 1.5rem 0 0.5rem;
+}
+
+input[type="date"] {
+  padding: 0.5rem;
+  font: inherit;
+}
+
+.image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+
+.image-grid img {
+  width: 100%;
+  height: auto;
+}
+
+.error {
+  color: #b00020;
+}
