@@ -1,12 +1,14 @@
 import { Component } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
+import { ConstellationWaveComponent } from '../constellation-wave/constellation-wave.component';
 
 @Component({
   selector: 'app-side-nav',
   standalone: true,
-  imports: [RouterLink, RouterLinkActive],
+  imports: [RouterLink, RouterLinkActive, ConstellationWaveComponent],
   template: `
     <aside class="left-pane" aria-label="Primary navigation">
+      <app-constellation-wave zone="sidebar" />
       <nav class="side-nav">
         <a
           routerLink="/"
@@ -19,6 +21,15 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
             <path d="M3.6 9h16.8M3.6 15h16.8" />
           </svg>
           <span>3D Globe</span>
+        </a>
+
+        <a routerLink="/isro-hangar" routerLinkActive="active">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M12 2c3.5 2.5 5 6.5 5 11l-5 3-5-3c0-4.5 1.5-8.5 5-11z" />
+            <path d="M7 13l-3 3.5V19l3-1M17 13l3 3.5V19l-3-1" />
+            <circle cx="12" cy="9" r="1.5" />
+          </svg>
+          <span>ISRO 3D Hangar</span>
         </a>
 
         <a routerLink="/cosmos" routerLinkActive="active">
@@ -44,10 +55,12 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
   styles: [
     `
       .left-pane {
+        position: relative;
         width: 232px;
         height: 100%;
         flex-shrink: 0;
         padding: 1.25rem 0.85rem;
+        overflow: hidden;
         background: #090b0f;
         border-right: 1px solid rgba(255, 255, 255, 0.08);
       }
@@ -55,6 +68,7 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
       .side-nav {
         position: sticky;
         top: 5.25rem;
+        z-index: 2;
         display: flex;
         flex-direction: column;
         gap: 0.4rem;

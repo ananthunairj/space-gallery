@@ -1,0 +1,781 @@
+import {
+  AfterViewInit,
+  Component,
+  ElementRef,
+  EventEmitter,
+  Inject,
+  Input,
+  NgZone,
+  OnChanges,
+  OnDestroy,
+  Output,
+  PLATFORM_ID,
+  signal,
+  SimpleChanges,
+  ViewChild,
+} from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  IsroVehiclePartSpec,
+  IsroVehicleSpec,
+} from '../../../core/models/isro-vehicle.model';
+import { BuiltVehiclePart, buildVehicleThreeParts } from './vehicle-mesh-builder';
+
+interface ProjectedPartLabel {
+  partNumber: 1 | 2 | 3;
+  text: string;
+  accentHex: string;
+  x: number;
+  y: number;
+}
+
+type DragActionMode = 'rotate' | 'move';
+
+@Component({
+  selector: 'app-vehicle-3d-viewer',
+  standalone: true,
+  template: `
+    <div
+      class="viewer-shell"
+      #viewerContainer
+      [class.dragging-part]="activeDragPart() !== null"
+    >
+      <div class="viewer-controls">
+        <button
+          type="button"
+          class="ctrl-btn primary"
+          (click)="toggleSeparate()"
+        >
+          {{ isSeparated() ? 'Assemble Vehicle' : 'Separate into 3 Parts' }}
+        </button>
+
+        @if (isSeparated()) {
+          <div class="mode-switch">
+            <button
+              type="button"
+              class="ctrl-btn"
+              [class.active]="dragMode() === 'rotate'"
+              (click)="dragMode.set('rotate')"
+            >
+              Rotate Part
+            </button>
+            <button
+              type="button"
+              class="ctrl-btn"
+              [class.active]="dragMode() === 'move'"
+              (click)="dragMode.set('move')"
+            >
+              Move Part
+            </button>
+          </div>
+
+          <button type="button" class="ctrl-btn" (click)="resetPartPoses()">
+            Reset
+          </button>
+        }
+      </div>
+
+      <div class="camera-dock" aria-label="3D plane controls">
+        <button
+          type="button"
+          class="dock-btn"
+          title="Scroll 3D plane down"
+          (click)="shiftPlaneY(-0.65)"
+        >
+          Plane ↓
+        </button>
+        <button
+          type="button"
+          class="dock-btn"
+          title="Scroll 3D plane up"
+          (click)="shiftPlaneY(0.65)"
+        >
+          Plane ↑
+        </button>
+        <span class="dock-sep"></span>
+        <button
+          type="button"
+          class="dock-btn"
+          title="Zoom out / minimize 3D plane"
+          (click)="zoomStep(1.38)"
+        >
+          −
+        </button>
+        <button
+          type="button"
+          class="dock-btn"
+          title="Zoom in"
+          (click)="zoomStep(0.72)"
+        >
+          +
+        </button>
+        <button
+          type="button"
+          class="dock-btn"
+          title="Minimize 3D model far out"
+          (click)="minimizePlane()"
+        >
+          Min
+        </button>
+        <button
+          type="button"
+          class="dock-btn"
+          title="Reset camera framing"
+          (click)="resetCamera()"
+        >
+          Fit
+        </button>
+        <span class="dock-sep"></span>
+        <button
+          type="button"
+          class="dock-btn"
+          [class.active-dock]="isMinimized"
+          (click)="toggleMinimized.emit()"
+        >
+          {{ isMinimized ? 'Expand Pane' : 'Minimize Pane' }}
+        </button>
+      </div>
+
+      @if (isSeparated()) {
+        <div class="labels-overlay">
+          @for (lbl of projectedLabels(); track lbl.partNumber) {
+            <button
+              type="button"
+              class="part-badge"
+              [class.selected]="selectedPartNumber() === lbl.partNumber"
+              [style.left.px]="lbl.x"
+              [style.top.px]="lbl.y"
+              [style.border-color]="selectedPartNumber() === lbl.partNumber ? lbl.accentHex : null"
+              (click)="selectPart(lbl.partNumber)"
+            >
+              <span class="badge-dot" [style.background]="lbl.accentHex"></span>
+              {{ lbl.text }}
+            </button>
+          }
+        </div>
+      }
+
+      @if (!isMinimized) {
+        <div class="viewer-hint">
+          @if (!isSeparated()) {
+            Click model to split into 3 parts · Right-drag or Plane ↑/↓ to scroll 3D plane · Scroll to zoom
+          } @else {
+            Drag part to {{ dragMode() === 'rotate' ? 'rotate' : 'move' }} · Right-drag to pan plane
+          }
+        </div>
+      }
+    </div>
+  `,
+  styles: [
+    `
+      :host {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      .viewer-shell {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        min-height: 240px;
+        overflow: hidden;
+        cursor: grab;
+        background: radial-gradient(circle at 50% 42%, #14171f 0%, #06070a 80%);
+      }
+
+      .viewer-shell:active {
+        cursor: grabbing;
+      }
+
+      .viewer-shell.dragging-part {
+        cursor: move;
+      }
+
+      .viewer-controls {
+        position: absolute;
+        top: 0.85rem;
+        left: 0.85rem;
+        z-index: 15;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.35rem;
+      }
+
+      .mode-switch {
+        display: inline-flex;
+        gap: 0.25rem;
+      }
+
+      .ctrl-btn,
+      .dock-btn {
+        padding: 0.38rem 0.72rem;
+        border-radius: 4px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(9, 11, 15, 0.86);
+        backdrop-filter: blur(10px);
+        color: #a1a1aa;
+        font: inherit;
+        font-size: 0.72rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+
+      .ctrl-btn:hover,
+      .dock-btn:hover {
+        color: #f4f4f5;
+        border-color: rgba(255, 255, 255, 0.32);
+      }
+
+      .ctrl-btn.primary {
+        background: #ef4444;
+        border-color: #ef4444;
+        color: #ffffff;
+      }
+
+      .ctrl-btn.primary:hover {
+        background: #dc2626;
+      }
+
+      .ctrl-btn.active,
+      .dock-btn.active-dock {
+        background: #f4f4f5;
+        border-color: #f4f4f5;
+        color: #090b0f;
+      }
+
+      .camera-dock {
+        position: absolute;
+        top: 0.85rem;
+        right: 0.85rem;
+        z-index: 15;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.28rem;
+      }
+
+      .dock-sep {
+        width: 1px;
+        height: 18px;
+        background: rgba(255, 255, 255, 0.14);
+        margin-inline: 0.15rem;
+      }
+
+      .labels-overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 12;
+        pointer-events: none;
+      }
+
+      .part-badge {
+        position: absolute;
+        transform: translate(-50%, -50%);
+        pointer-events: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.42rem;
+        padding: 0.28rem 0.65rem;
+        border-radius: 4px;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        background: rgba(8, 10, 14, 0.92);
+        backdrop-filter: blur(10px);
+        color: #e4e4e7;
+        font: inherit;
+        font-size: 0.7rem;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+      }
+
+      .part-badge.selected {
+        background: rgba(24, 27, 36, 0.98);
+        color: #ffffff;
+      }
+
+      .badge-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+      }
+
+      .viewer-hint {
+        position: absolute;
+        left: 0.85rem;
+        bottom: 0.85rem;
+        z-index: 12;
+        padding: 0.34rem 0.72rem;
+        border-radius: 4px;
+        background: rgba(9, 11, 15, 0.84);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: #8b92a1;
+        font-size: 0.7rem;
+        pointer-events: none;
+      }
+    `,
+  ],
+})
+export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
+  @ViewChild('viewerContainer', { static: true })
+  private containerRef!: ElementRef<HTMLDivElement>;
+
+  @Input({ required: true }) vehicle!: IsroVehicleSpec;
+  @Input() externalSelectedPartNumber: 1 | 2 | 3 | null = null;
+  @Input() isMinimized = false;
+  @Output() partSelected = new EventEmitter<IsroVehiclePartSpec | null>();
+  @Output() toggleMinimized = new EventEmitter<void>();
+
+  readonly isSeparated = signal<boolean>(false);
+  readonly selectedPartNumber = signal<1 | 2 | 3 | null>(null);
+  readonly dragMode = signal<DragActionMode>('rotate');
+  readonly activeDragPart = signal<1 | 2 | 3 | null>(null);
+  readonly projectedLabels = signal<ProjectedPartLabel[]>([]);
+
+  private readonly isBrowser: boolean;
+  private renderer?: THREE.WebGLRenderer;
+  private envRenderTarget?: THREE.WebGLRenderTarget;
+  private scene?: THREE.Scene;
+  private camera?: THREE.PerspectiveCamera;
+  private controls?: OrbitControls;
+  private vehicleRoot?: THREE.Group;
+  private axisGuideLine?: THREE.Line;
+  private builtParts: BuiltVehiclePart[] = [];
+  private allHitMeshes: THREE.Mesh[] = [];
+  private readonly extraTextures: THREE.Texture[] = [];
+
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+  private readonly dragPlane = new THREE.Plane();
+  private readonly dragHitPoint = new THREE.Vector3();
+  private readonly dragPrevHit = new THREE.Vector3();
+  private readonly _projVec = new THREE.Vector3();
+  private readonly _camUp = new THREE.Vector3();
+  private readonly _camRight = new THREE.Vector3();
+  private readonly _offsetVec = new THREE.Vector3();
+  private readonly _lastCamPos = new THREE.Vector3(999, 999, 999);
+
+  private pointerDownPos = { x: 0, y: 0 };
+  private pointerPrevPos = { x: 0, y: 0 };
+  private draggingPartRef: BuiltVehiclePart | null = null;
+  private manualPartMoved = new Set<number>();
+
+  private animationFrameId?: number;
+  private resizeObserver?: ResizeObserver;
+  private onDownRef?: (e: PointerEvent) => void;
+  private onMoveRef?: (e: PointerEvent) => void;
+  private onUpRef?: (e: PointerEvent) => void;
+
+  constructor(
+    @Inject(PLATFORM_ID) platformId: object,
+    private _ngZone: NgZone
+  ) {
+    this.isBrowser = isPlatformBrowser(platformId);
+  }
+
+  ngAfterViewInit(): void {
+    if (!this.isBrowser) return;
+
+    this._ngZone.runOutsideAngular(() => {
+      this.initScene();
+      this.loadVehicleIntoScene();
+      this.bindPointerEvents();
+      this.animate();
+    });
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['vehicle'] && !changes['vehicle'].firstChange && this.scene) {
+      this.isSeparated.set(false);
+      this.selectedPartNumber.set(null);
+      this.projectedLabels.set([]);
+      this.partSelected.emit(null);
+      this.manualPartMoved.clear();
+      this.loadVehicleIntoScene();
+    }
+
+    if (
+      changes['externalSelectedPartNumber'] &&
+      this.externalSelectedPartNumber !== null &&
+      this.externalSelectedPartNumber !== this.selectedPartNumber()
+    ) {
+      this.selectedPartNumber.set(this.externalSelectedPartNumber);
+      if (!this.isSeparated()) {
+        this.isSeparated.set(true);
+        if (this.axisGuideLine) this.axisGuideLine.visible = true;
+      }
+      this._lastCamPos.set(999, 999, 999);
+    }
+  }
+
+  toggleSeparate(): void {
+    const next = !this.isSeparated();
+    this.isSeparated.set(next);
+    this.manualPartMoved.clear();
+
+    if (next) {
+      this.selectPart(1);
+      if (this.axisGuideLine) this.axisGuideLine.visible = true;
+    } else {
+      this.selectedPartNumber.set(null);
+      this.projectedLabels.set([]);
+      this.partSelected.emit(null);
+      if (this.axisGuideLine) this.axisGuideLine.visible = false;
+      for (const part of this.builtParts) {
+        part.group.rotation.set(0, 0, 0);
+      }
+    }
+    this._lastCamPos.set(999, 999, 999);
+  }
+
+  resetPartPoses(): void {
+    this.manualPartMoved.clear();
+    for (const part of this.builtParts) {
+      part.group.rotation.set(0, 0, 0);
+      const target = this.isSeparated() ? part.explodedPos : part.assembledPos;
+      part.group.position.copy(target);
+    }
+    this._lastCamPos.set(999, 999, 999);
+  }
+
+  shiftPlaneY(deltaY: number): void {
+    if (!this.camera || !this.controls) return;
+    this.camera.position.y += deltaY;
+    this.controls.target.y += deltaY;
+    this.controls.update();
+    this._lastCamPos.set(999, 999, 999);
+  }
+
+  zoomStep(factor: number): void {
+    if (!this.camera || !this.controls) return;
+    this._offsetVec.copy(this.camera.position).sub(this.controls.target);
+    const nextLength = THREE.MathUtils.clamp(
+      this._offsetVec.length() * factor,
+      this.controls.minDistance,
+      this.controls.maxDistance
+    );
+    this._offsetVec.setLength(nextLength);
+    this.camera.position.copy(this.controls.target).add(this._offsetVec);
+    this.controls.update();
+    this._lastCamPos.set(999, 999, 999);
+  }
+
+  minimizePlane(): void {
+    if (!this.camera || !this.controls) return;
+    this._offsetVec.copy(this.camera.position).sub(this.controls.target).setLength(18);
+    this.camera.position.copy(this.controls.target).add(this._offsetVec);
+    this.controls.update();
+    this._lastCamPos.set(999, 999, 999);
+  }
+
+  resetCamera(): void {
+    if (!this.camera || !this.controls) return;
+    if (this.vehicle.id === 'gslv-mk2') {
+      this.camera.position.set(4.1, 0.9, 4.9);
+      this.controls.target.set(0, 0.25, 0);
+    } else {
+      this.camera.position.set(3.2, 1.35, 3.8);
+      this.controls.target.set(0, 0.2, 0);
+    }
+    this.controls.update();
+    this._lastCamPos.set(999, 999, 999);
+  }
+
+  selectPart(partNumber: 1 | 2 | 3): void {
+    this.selectedPartNumber.set(partNumber);
+    const spec = this.vehicle.parts.find((p) => p.partNumber === partNumber) ?? null;
+    this.partSelected.emit(spec);
+  }
+
+  private initScene(): void {
+    const container = this.containerRef.nativeElement;
+    const width = container.clientWidth || 780;
+    const height = container.clientHeight || 560;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 150);
+    this.camera.position.set(3.8, 1.45, 4.6);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    container.appendChild(this.renderer.domElement);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.06;
+    this.controls.screenSpacePanning = true;
+    this.controls.minDistance = 1.4;
+    this.controls.maxDistance = 28;
+
+    const ambient = new THREE.AmbientLight(0xd4d4d8, 0.85);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
+    keyLight.position.set(5, 7, 6);
+    const rimLight = new THREE.DirectionalLight(0xf59e0b, 0.9);
+    rimLight.position.set(-5, -2, -4);
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.7);
+    fillLight.position.set(-4, 3, 5);
+    this.scene.add(ambient, keyLight, rimLight, fillLight);
+
+    const grid = new THREE.GridHelper(16, 28, 0x27272a, 0x16181f);
+    grid.position.y = -3.1;
+    this.scene.add(grid);
+
+    this.vehicleRoot = new THREE.Group();
+    this.scene.add(this.vehicleRoot);
+
+    const guideGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, -2.5, 0),
+      new THREE.Vector3(0, 2.7, 0),
+    ]);
+    this.axisGuideLine = new THREE.Line(
+      guideGeo,
+      new THREE.LineBasicMaterial({ color: 0x52525b, transparent: true, opacity: 0.45 })
+    );
+    this.axisGuideLine.visible = false;
+    this.vehicleRoot.add(this.axisGuideLine);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+  }
+
+  private loadVehicleIntoScene(): void {
+    if (!this.vehicleRoot || !this.camera || !this.controls) return;
+
+    for (const part of this.builtParts) {
+      this.vehicleRoot.remove(part.group);
+      part.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+        }
+      });
+    }
+
+    this.builtParts = buildVehicleThreeParts(this.vehicle.id, this.extraTextures);
+    this.allHitMeshes = [];
+
+    for (const part of this.builtParts) {
+      part.group.position.copy(part.assembledPos);
+      this.vehicleRoot.add(part.group);
+      this.allHitMeshes.push(...part.hitMeshes);
+    }
+
+    this.resetCamera();
+    if (this.axisGuideLine) this.axisGuideLine.visible = false;
+  }
+
+  private bindPointerEvents(): void {
+    const el = this.containerRef.nativeElement;
+
+    this.onDownRef = (e: PointerEvent) => {
+      if ((e.target as HTMLElement)?.tagName !== 'CANVAS' || e.button !== 0) return;
+      this.updateNdc(e);
+      this.pointerDownPos = { x: e.clientX, y: e.clientY };
+      this.pointerPrevPos = { x: e.clientX, y: e.clientY };
+
+      if (this.isSeparated() && this.camera) {
+        this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+        const hits = this.raycaster.intersectObjects(this.allHitMeshes, false);
+        if (hits.length > 0) {
+          const partNum = hits[0].object.userData['partNumber'] as 1 | 2 | 3;
+          const part = this.builtParts.find((p) => p.partNumber === partNum) ?? null;
+          if (part) {
+            this.draggingPartRef = part;
+            this.manualPartMoved.add(part.partNumber);
+            if (this.controls) this.controls.enabled = false;
+            el.setPointerCapture(e.pointerId);
+
+            const camDir = new THREE.Vector3();
+            this.camera.getWorldDirection(camDir);
+            this.dragPlane.setFromNormalAndCoplanarPoint(camDir, hits[0].point);
+            this.dragPrevHit.copy(hits[0].point);
+
+            this._ngZone.run(() => {
+              this.activeDragPart.set(partNum);
+              this.selectPart(partNum);
+            });
+          }
+        }
+      }
+    };
+
+    this.onMoveRef = (e: PointerEvent) => {
+      if (!this.draggingPartRef || !this.camera) return;
+      this.updateNdc(e);
+
+      const dx = e.clientX - this.pointerPrevPos.x;
+      const dy = e.clientY - this.pointerPrevPos.y;
+      this.pointerPrevPos = { x: e.clientX, y: e.clientY };
+
+      if (this.dragMode() === 'rotate') {
+        this._camUp.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+        this._camRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+        this.draggingPartRef.group.rotateOnWorldAxis(this._camUp, dx * 0.012);
+        this.draggingPartRef.group.rotateOnWorldAxis(this._camRight, dy * 0.012);
+      } else {
+        this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPoint)) {
+          const delta = this.dragHitPoint.clone().sub(this.dragPrevHit);
+          this.draggingPartRef.group.position.add(delta);
+          this.dragPrevHit.copy(this.dragHitPoint);
+          this._lastCamPos.set(999, 999, 999);
+        }
+      }
+    };
+
+    this.onUpRef = (e: PointerEvent) => {
+      const wasDraggingPart = this.draggingPartRef !== null;
+      if (this.draggingPartRef) {
+        this.draggingPartRef = null;
+        if (this.controls) this.controls.enabled = true;
+        if (el.hasPointerCapture(e.pointerId)) {
+          el.releasePointerCapture(e.pointerId);
+        }
+        this._ngZone.run(() => this.activeDragPart.set(null));
+      }
+
+      if ((e.target as HTMLElement)?.tagName !== 'CANVAS' || e.button !== 0) return;
+      const moved = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+      if (moved > 5 || !this.camera) return;
+
+      this.updateNdc(e);
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      const hits = this.raycaster.intersectObjects(this.allHitMeshes, false);
+      if (hits.length === 0) return;
+
+      if (!this.isSeparated()) {
+        this._ngZone.run(() => this.toggleSeparate());
+      } else if (!wasDraggingPart) {
+        const partNum = hits[0].object.userData['partNumber'] as 1 | 2 | 3;
+        this._ngZone.run(() => this.selectPart(partNum));
+      }
+    };
+
+    el.addEventListener('pointerdown', this.onDownRef);
+    el.addEventListener('pointermove', this.onMoveRef);
+    el.addEventListener('pointerup', this.onUpRef);
+  }
+
+  private updateNdc(e: PointerEvent): void {
+    const rect = this.containerRef.nativeElement.getBoundingClientRect();
+    this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  private updateProjectedLabels(): void {
+    if (!this.isSeparated() || !this.camera) return;
+    const el = this.containerRef.nativeElement;
+    const width = el.clientWidth;
+    const height = el.clientHeight;
+    if (!width || !height) return;
+
+    const labels: ProjectedPartLabel[] = [];
+    for (const part of this.builtParts) {
+      const spec = this.vehicle.parts.find((p) => p.partNumber === part.partNumber);
+      if (!spec) continue;
+
+      this._projVec.copy(part.group.position).project(this.camera);
+      if (this._projVec.z > 1) continue;
+
+      const x = (this._projVec.x * 0.5 + 0.5) * width;
+      const y = (-this._projVec.y * 0.5 + 0.5) * height;
+      labels.push({
+        partNumber: part.partNumber,
+        text: spec.shortLabel,
+        accentHex: spec.accentHex,
+        x: Math.max(85, Math.min(width - 85, x)),
+        y: Math.max(60, Math.min(height - 50, y)),
+      });
+    }
+
+    this._ngZone.run(() => this.projectedLabels.set(labels));
+  }
+
+  private animate = (): void => {
+    this.animationFrameId = requestAnimationFrame(this.animate);
+    if (!this.renderer || !this.scene || !this.camera) return;
+
+    const separated = this.isSeparated();
+    let animatingParts = false;
+
+    for (const part of this.builtParts) {
+      if (this.manualPartMoved.has(part.partNumber)) continue;
+      const target = separated ? part.explodedPos : part.assembledPos;
+      if (part.group.position.distanceToSquared(target) > 1e-5) {
+        part.group.position.lerp(target, 0.12);
+        animatingParts = true;
+      } else {
+        part.group.position.copy(target);
+      }
+    }
+
+    this.controls?.update();
+
+    if (
+      separated &&
+      (animatingParts ||
+        this.draggingPartRef !== null ||
+        this._lastCamPos.distanceToSquared(this.camera.position) > 1e-5)
+    ) {
+      this._lastCamPos.copy(this.camera.position);
+      this.updateProjectedLabels();
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private handleResize(): void {
+    if (!this.renderer || !this.camera) return;
+    const el = this.containerRef.nativeElement;
+    const width = el.clientWidth || 780;
+    const height = el.clientHeight || 560;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+    this._lastCamPos.set(999, 999, 999);
+  }
+
+  ngOnDestroy(): void {
+    if (this.animationFrameId !== undefined) {
+      cancelAnimationFrame(this.animationFrameId);
+    }
+    this.resizeObserver?.disconnect();
+
+    const el = this.containerRef.nativeElement;
+    if (this.onDownRef) el.removeEventListener('pointerdown', this.onDownRef);
+    if (this.onMoveRef) el.removeEventListener('pointermove', this.onMoveRef);
+    if (this.onUpRef) el.removeEventListener('pointerup', this.onUpRef);
+
+    this.controls?.dispose();
+    this.envRenderTarget?.dispose();
+    for (const tex of this.extraTextures) {
+      tex.dispose();
+    }
+    this.scene?.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material.dispose();
+        }
+      }
+    });
+    this.renderer?.dispose();
+  }
+}
