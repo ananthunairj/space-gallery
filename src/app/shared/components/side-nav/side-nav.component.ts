@@ -49,6 +49,15 @@ import { ConstellationWaveComponent } from '../constellation-wave/constellation-
           </svg>
           <span>Earth Observatory</span>
         </a>
+
+        <a routerLink="/launch-stimulation" routerLinkActive="active">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M3 19c4-7 9-12 17-15" />
+            <path d="M15 4h5v5" />
+            <path d="M4 20h16" />
+          </svg>
+          <span>Launch Stimulation</span>
+        </a>
       </nav>
     </aside>
   `,

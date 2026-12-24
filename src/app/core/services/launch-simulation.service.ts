@@ -1,0 +1,183 @@
+import { Inject, Injectable, PLATFORM_ID, signal } from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import { HttpClient } from '@angular/common/http';
+import { catchError, Observable, of, tap, timeout } from 'rxjs';
+import { environment } from '../../environments/environment';
+import {
+  LaunchVehicleConfig,
+  SimulationStreamEvent,
+  StimulationPacket,
+} from '../models/launch-simulation.model';
+
+const FALLBACK_VEHICLES: LaunchVehicleConfig[] = [
+  {
+    id: 'gslv-mk3',
+    name: 'GSLV Mk III (LVM3)',
+    agency: 'ISRO',
+    targetOrbit: 'GTO / Lunar',
+    stages: [
+      { stage: 'booster', thrustN: 10300000, ispS: 274, dryMassKg: 124000, fuelMassKg: 410000, burnTimeS: 133, diameterM: 5 },
+      { stage: 'propellant', thrustN: 1588000, ispS: 281, dryMassKg: 9000, fuelMassKg: 116000, burnTimeS: 203, diameterM: 4 },
+      { stage: 'cryogenic', thrustN: 186360, ispS: 434, dryMassKg: 5000, fuelMassKg: 28000, burnTimeS: 637, diameterM: 4 },
+    ],
+  },
+  {
+    id: 'gslv-mk2',
+    name: 'GSLV Mk II',
+    agency: 'ISRO',
+    targetOrbit: 'GTO / LEO',
+    stages: [
+      { stage: 'booster', thrustN: 7886900, ispS: 250, dryMassKg: 50300, fuelMassKg: 309000, burnTimeS: 100, diameterM: 2.8 },
+      { stage: 'propellant', thrustN: 846800, ispS: 295, dryMassKg: 5500, fuelMassKg: 39500, burnTimeS: 139, diameterM: 2.8 },
+      { stage: 'cryogenic', thrustN: 75000, ispS: 454, dryMassKg: 2100, fuelMassKg: 14900, burnTimeS: 720, diameterM: 2.8 },
+    ],
+  },
+  {
+    id: 'pslv-xl',
+    name: 'PSLV-XL',
+    agency: 'ISRO',
+    targetOrbit: 'SSO / LEO',
+    stages: [
+      { stage: 'booster', thrustN: 9114000, ispS: 262, dryMassKg: 40800, fuelMassKg: 211000, burnTimeS: 105, diameterM: 2.8 },
+      { stage: 'propellant', thrustN: 799000, ispS: 293, dryMassKg: 5300, fuelMassKg: 41500, burnTimeS: 150, diameterM: 2.8 },
+      { stage: 'cryogenic', thrustN: 240000, ispS: 295, dryMassKg: 1100, fuelMassKg: 7600, burnTimeS: 83, diameterM: 2 },
+    ],
+  },
+  {
+    id: 'falcon-9',
+    name: 'Falcon 9 Block 5',
+    agency: 'SpaceX',
+    targetOrbit: 'LEO / GTO',
+    stages: [
+      { stage: 'booster', thrustN: 7607000, ispS: 283, dryMassKg: 25600, fuelMassKg: 395700, burnTimeS: 162, diameterM: 3.66 },
+      { stage: 'propellant', thrustN: 981000, ispS: 348, dryMassKg: 4500, fuelMassKg: 92670, burnTimeS: 397, diameterM: 3.66 },
+      { stage: 'cryogenic', thrustN: 0, ispS: 1, dryMassKg: 0, fuelMassKg: 0, burnTimeS: 0, diameterM: 3.66 },
+    ],
+  },
+  {
+    id: 'saturn-v',
+    name: 'Saturn V',
+    agency: 'NASA',
+    targetOrbit: 'TLI / LEO',
+    stages: [
+      { stage: 'booster', thrustN: 34020000, ispS: 263, dryMassKg: 130000, fuelMassKg: 2150000, burnTimeS: 168, diameterM: 10.1 },
+      { stage: 'propellant', thrustN: 5141000, ispS: 421, dryMassKg: 40100, fuelMassKg: 456100, burnTimeS: 360, diameterM: 10.1 },
+      { stage: 'cryogenic', thrustN: 1033100, ispS: 421, dryMassKg: 13500, fuelMassKg: 109500, burnTimeS: 500, diameterM: 6.6 },
+    ],
+  },
+  {
+    id: 'ariane-5',
+    name: 'Ariane 5 ECA',
+    agency: 'ESA / Arianespace',
+    targetOrbit: 'GTO',
+    stages: [
+      { stage: 'booster', thrustN: 14160000, ispS: 275, dryMassKg: 66000, fuelMassKg: 480000, burnTimeS: 140, diameterM: 5.4 },
+      { stage: 'propellant', thrustN: 1390000, ispS: 432, dryMassKg: 14700, fuelMassKg: 170000, burnTimeS: 540, diameterM: 5.4 },
+      { stage: 'cryogenic', thrustN: 64800, ispS: 444.6, dryMassKg: 4540, fuelMassKg: 14900, burnTimeS: 945, diameterM: 5.4 },
+    ],
+  },
+];
+
+@Injectable({
+  providedIn: 'root',
+})
+export class LaunchSimulationService {
+  readonly serviceOnline = signal<boolean | null>(null);
+
+  constructor(
+    private http: HttpClient,
+    @Inject(PLATFORM_ID) private platformId: object
+  ) {}
+
+  fetchVehicles(): Observable<LaunchVehicleConfig[]> {
+    if (!isPlatformBrowser(this.platformId)) {
+      return of(FALLBACK_VEHICLES);
+    }
+
+    return this.http
+      .get<LaunchVehicleConfig[]>(`${environment.api.goServiceHttpUrl}/vehicles`)
+      .pipe(
+        timeout(2500),
+        tap(() => this.serviceOnline.set(true)),
+        catchError(() => {
+          this.serviceOnline.set(false);
+          return of(FALLBACK_VEHICLES);
+        })
+      );
+  }
+
+  runSimulation(vehicleId: string): Observable<SimulationStreamEvent> {
+    return new Observable<SimulationStreamEvent>((subscriber) => {
+      if (!isPlatformBrowser(this.platformId)) {
+        subscriber.complete();
+        return;
+      }
+
+      const wsUrl = `${environment.api.goServiceWsUrl}?vehicle=${encodeURIComponent(vehicleId)}`;
+      const socket = new WebSocket(wsUrl);
+      socket.binaryType = 'arraybuffer';
+      const decoder = new TextDecoder();
+      let completedCleanly = false;
+
+      socket.onopen = () => {
+        this.serviceOnline.set(true);
+      };
+
+      socket.onmessage = (event: MessageEvent) => {
+        try {
+          const raw =
+            event.data instanceof ArrayBuffer
+              ? decoder.decode(event.data)
+              : String(event.data);
+          const packet: StimulationPacket = JSON.parse(raw);
+
+          if (packet.Flag) {
+            subscriber.next({
+              type: 'packet',
+              packet: packet.Data,
+              count: packet.Count,
+            });
+          } else {
+            completedCleanly = true;
+            try {
+              socket.send('ACK');
+            } catch {
+              // Ignore if socket already closing
+            }
+            subscriber.next({ type: 'complete' });
+            subscriber.complete();
+            socket.close();
+          }
+        } catch (err) {
+          subscriber.error(err);
+        }
+      };
+
+      socket.onerror = () => {
+        this.serviceOnline.set(false);
+        if (!completedCleanly) {
+          subscriber.error(
+            new Error(
+              'Unable to connect to Go Simulation Service at ws://localhost:8080/orbitalStream. Make sure goService is running.'
+            )
+          );
+        }
+      };
+
+      socket.onclose = () => {
+        if (!completedCleanly && !subscriber.closed) {
+          subscriber.complete();
+        }
+      };
+
+      return () => {
+        if (
+          socket.readyState === WebSocket.OPEN ||
+          socket.readyState === WebSocket.CONNECTING
+        ) {
+          socket.close();
+        }
+      };
+    });
+  }
+}

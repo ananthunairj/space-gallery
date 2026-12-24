@@ -24,5 +24,12 @@ export const routes: Routes = [
         (m) => m.EpicImageComponent
       ),
   },
+  {
+    path: 'launch-stimulation',
+    loadComponent: () =>
+      import('./modules/launch-simulation/pages/launch-simulation.component').then(
+        (m) => m.LaunchSimulationComponent
+      ),
+  },
   { path: '**', redirectTo: '' },
 ];
