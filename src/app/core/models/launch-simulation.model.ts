@@ -27,6 +27,7 @@ export interface RocketPositionResult {
   Velocity: number;
   Acceleration: number;
   Time: number;
+  Stage?: number;
 }
 
 export interface StimulationPacket {

@@ -53,22 +53,22 @@ type DragActionMode = 'rotate' | 'move';
         </button>
 
         @if (isSeparated()) {
-          <div class="mode-switch">
+          <div class="segmented-pill" role="group" aria-label="Part interaction mode">
             <button
               type="button"
-              class="ctrl-btn"
+              class="seg-btn"
               [class.active]="dragMode() === 'rotate'"
               (click)="dragMode.set('rotate')"
             >
-              Rotate Part
+              Rotate
             </button>
             <button
               type="button"
-              class="ctrl-btn"
+              class="seg-btn"
               [class.active]="dragMode() === 'move'"
               (click)="dragMode.set('move')"
             >
-              Move Part
+              Move
             </button>
           </div>
 
@@ -78,65 +78,66 @@ type DragActionMode = 'rotate' | 'move';
         }
       </div>
 
-      <div class="camera-dock" aria-label="3D plane controls">
-        <button
-          type="button"
-          class="dock-btn"
-          title="Scroll 3D plane down"
-          (click)="shiftPlaneY(-0.65)"
-        >
-          Plane ↓
-        </button>
-        <button
-          type="button"
-          class="dock-btn"
-          title="Scroll 3D plane up"
-          (click)="shiftPlaneY(0.65)"
-        >
-          Plane ↑
-        </button>
-        <span class="dock-sep"></span>
-        <button
-          type="button"
-          class="dock-btn"
-          title="Zoom out / minimize 3D plane"
-          (click)="zoomStep(1.38)"
-        >
-          −
-        </button>
-        <button
-          type="button"
-          class="dock-btn"
-          title="Zoom in"
-          (click)="zoomStep(0.72)"
-        >
-          +
-        </button>
-        <button
-          type="button"
-          class="dock-btn"
-          title="Minimize 3D model far out"
-          (click)="minimizePlane()"
-        >
-          Min
-        </button>
-        <button
-          type="button"
-          class="dock-btn"
-          title="Reset camera framing"
-          (click)="resetCamera()"
-        >
-          Fit
-        </button>
-        <span class="dock-sep"></span>
-        <button
-          type="button"
-          class="dock-btn"
-          [class.active-dock]="isMinimized"
-          (click)="toggleMinimized.emit()"
-        >
-          {{ isMinimized ? 'Expand Pane' : 'Minimize Pane' }}
-        </button>
+      <button
+        type="button"
+        class="pane-toggle-btn"
+        [class.active-dock]="isMinimized"
+        [attr.title]="isMinimized ? 'Expand 3D viewport' : 'Minimize 3D viewport'"
+        (click)="toggleMinimized.emit()"
+      >
+        {{ isMinimized ? 'Expand 3D ⤢' : 'Minimize 3D ⤡' }}
+      </button>
+
+      <div class="camera-dock" aria-label="3D camera and plane controls">
+        <div class="dock-group" aria-label="Move plane vertically">
+          <button
+            type="button"
+            class="dock-btn"
+            title="Move plane up"
+            aria-label="Move plane up"
+            (click)="shiftPlaneY(0.65)"
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            class="dock-btn"
+            title="Move plane down"
+            aria-label="Move plane down"
+            (click)="shiftPlaneY(-0.65)"
+          >
+            ↓
+          </button>
+        </div>
+
+        <div class="dock-group" aria-label="Zoom and frame">
+          <button
+            type="button"
+            class="dock-btn"
+            title="Zoom out"
+            aria-label="Zoom out"
+            (click)="zoomStep(1.38)"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            class="dock-btn"
+            title="Zoom in"
+            aria-label="Zoom in"
+            (click)="zoomStep(0.72)"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            class="dock-btn dock-text"
+            title="Reset camera framing"
+            (click)="resetCamera()"
+          >
+            Fit
+          </button>
+        </div>
       </div>
 
       @if (isSeparated()) {
@@ -208,21 +209,25 @@ type DragActionMode = 'rotate' | 'move';
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 0.35rem;
+        gap: 0.45rem;
+        max-width: calc(100% - 9.5rem);
       }
 
-      .mode-switch {
+      .segmented-pill {
         display: inline-flex;
-        gap: 0.25rem;
+        padding: 0.18rem;
+        gap: 0.15rem;
+        border-radius: 9px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(11, 13, 18, 0.88);
+        backdrop-filter: blur(12px);
       }
 
-      .ctrl-btn,
-      .dock-btn {
-        padding: 0.38rem 0.72rem;
-        border-radius: 4px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(9, 11, 15, 0.86);
-        backdrop-filter: blur(10px);
+      .seg-btn {
+        padding: 0.34rem 0.68rem;
+        border-radius: 6px;
+        border: none;
+        background: transparent;
         color: #a1a1aa;
         font: inherit;
         font-size: 0.72rem;
@@ -231,10 +236,34 @@ type DragActionMode = 'rotate' | 'move';
         transition: all 0.15s ease;
       }
 
-      .ctrl-btn:hover,
-      .dock-btn:hover {
+      .seg-btn:hover {
         color: #f4f4f5;
-        border-color: rgba(255, 255, 255, 0.32);
+      }
+
+      .seg-btn.active {
+        background: #f4f4f5;
+        color: #090b0f;
+      }
+
+      .ctrl-btn,
+      .pane-toggle-btn {
+        padding: 0.44rem 0.82rem;
+        border-radius: 9px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(11, 13, 18, 0.88);
+        backdrop-filter: blur(12px);
+        color: #e4e4e7;
+        font: inherit;
+        font-size: 0.74rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+
+      .ctrl-btn:hover,
+      .pane-toggle-btn:hover {
+        color: #ffffff;
+        border-color: rgba(255, 255, 255, 0.34);
       }
 
       .ctrl-btn.primary {
@@ -247,8 +276,14 @@ type DragActionMode = 'rotate' | 'move';
         background: #dc2626;
       }
 
-      .ctrl-btn.active,
-      .dock-btn.active-dock {
+      .pane-toggle-btn {
+        position: absolute;
+        top: 0.85rem;
+        right: 0.85rem;
+        z-index: 15;
+      }
+
+      .pane-toggle-btn.active-dock {
         background: #f4f4f5;
         border-color: #f4f4f5;
         color: #090b0f;
@@ -256,20 +291,51 @@ type DragActionMode = 'rotate' | 'move';
 
       .camera-dock {
         position: absolute;
-        top: 0.85rem;
         right: 0.85rem;
+        bottom: 0.85rem;
         z-index: 15;
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
-        gap: 0.28rem;
+        gap: 0.45rem;
       }
 
-      .dock-sep {
-        width: 1px;
-        height: 18px;
-        background: rgba(255, 255, 255, 0.14);
-        margin-inline: 0.15rem;
+      .dock-group {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.2rem;
+        gap: 0.15rem;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(11, 13, 18, 0.88);
+        backdrop-filter: blur(12px);
+      }
+
+      .dock-btn {
+        min-width: 30px;
+        height: 28px;
+        padding: 0 0.45rem;
+        border-radius: 7px;
+        border: none;
+        background: transparent;
+        color: #d4d4d8;
+        font: inherit;
+        font-size: 0.8rem;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+
+      .dock-btn.dock-text {
+        font-size: 0.72rem;
+        padding-inline: 0.62rem;
+      }
+
+      .dock-btn:hover {
+        background: rgba(255, 255, 255, 0.1);
+        color: #ffffff;
       }
 
       .labels-overlay {
@@ -327,37 +393,38 @@ type DragActionMode = 'rotate' | 'move';
 
       @media (max-width: 768px) {
         .viewer-controls {
-          top: 0.55rem;
-          left: 0.55rem;
-          right: 0.55rem;
-          gap: 0.3rem;
+          top: 0.6rem;
+          left: 0.6rem;
+          max-width: calc(100% - 7.5rem);
+          gap: 0.35rem;
         }
 
-        .camera-dock {
-          top: auto;
-          bottom: 0.55rem;
-          left: 0.55rem;
-          right: 0.55rem;
-          justify-content: center;
-          gap: 0.25rem;
+        .pane-toggle-btn {
+          top: 0.6rem;
+          right: 0.6rem;
+          padding: 0.4rem 0.62rem;
+          font-size: 0.7rem;
         }
 
         .ctrl-btn,
-        .dock-btn {
-          padding: 0.36rem 0.58rem;
-          font-size: 0.68rem;
+        .seg-btn {
+          padding: 0.38rem 0.62rem;
+          font-size: 0.7rem;
         }
 
-        .dock-sep {
-          display: none;
+        .camera-dock {
+          right: 0.6rem;
+          bottom: 0.6rem;
+          gap: 0.35rem;
+        }
+
+        .dock-btn {
+          min-width: 32px;
+          height: 30px;
         }
 
         .viewer-hint {
-          left: 0.55rem;
-          right: 0.55rem;
-          bottom: 3.1rem;
-          font-size: 0.64rem;
-          text-align: center;
+          display: none;
         }
 
         .part-badge {
@@ -535,11 +602,13 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
 
   resetCamera(): void {
     if (!this.camera || !this.controls) return;
+    const isNarrow = this.camera.aspect < 1;
+    const scale = isNarrow ? 1.25 : 1;
     if (this.vehicle.id === 'gslv-mk2') {
-      this.camera.position.set(4.1, 0.9, 4.9);
+      this.camera.position.set(4.1 * scale, 0.9 * scale, 4.9 * scale);
       this.controls.target.set(0, 0.25, 0);
     } else {
-      this.camera.position.set(3.2, 1.35, 3.8);
+      this.camera.position.set(3.2 * scale, 1.35 * scale, 3.8 * scale);
       this.controls.target.set(0, 0.2, 0);
     }
     this.controls.update();
@@ -562,7 +631,12 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 150);
     this.camera.position.set(3.8, 1.45, 4.6);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;

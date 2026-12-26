@@ -71,154 +71,165 @@ import {
         </div>
       }
 
-      <!-- Vehicle Selector (uniform cards, no box stretching) -->
+      <!-- Accordion Vehicle Boxes: uniform width, inline Run & Graphs -->
       <section class="vehicle-section" aria-label="Launch vehicle selection">
         <div class="section-title-row">
           <h2>Select Launch Vehicle</h2>
           <span class="section-note">{{ vehicles().length }} vehicles available</span>
         </div>
 
-        <div class="vehicle-grid">
+        <div class="vehicle-list">
           @for (vehicle of vehicles(); track vehicle.id) {
-            <button
-              type="button"
-              class="vehicle-card"
+            <article
+              class="vehicle-box"
               [class.selected]="selectedVehicleId() === vehicle.id"
-              [disabled]="running()"
-              (click)="selectVehicle(vehicle.id)"
+              [class.disabled]="running() && selectedVehicleId() !== vehicle.id"
             >
-              <div class="vehicle-top">
-                <span class="agency-badge">{{ vehicle.agency }}</span>
-                <span class="orbit-badge">{{ vehicle.targetOrbit }}</span>
+              <div
+                class="vehicle-box-head"
+                [class.has-minimize]="
+                  selectedVehicleId() === vehicle.id &&
+                  hasRun() &&
+                  !errorMessage() &&
+                  (running() || telemetry().length > 0)
+                "
+              >
+                <button
+                  type="button"
+                  class="vehicle-box-trigger"
+                  [disabled]="running()"
+                  (click)="selectVehicle(vehicle.id)"
+                >
+                  <div class="vehicle-meta-row">
+                    <span class="agency-badge">{{ vehicle.agency }}</span>
+                    <span class="orbit-badge">{{ vehicle.targetOrbit }}</span>
+                  </div>
+                  <div class="vehicle-name">{{ vehicle.name }}</div>
+                </button>
+
+                @if (selectedVehicleId() === vehicle.id) {
+                  <div class="vehicle-box-actions">
+                    <button
+                      type="button"
+                      class="run-btn"
+                      [disabled]="running()"
+                      (click)="startSimulation()"
+                    >
+                      @if (running()) {
+                        Simulating ({{ packetCount() }} pts)...
+                      } @else if (hasRun()) {
+                        Relaunch
+                      } @else {
+                        Run Launch Stimulation
+                      }
+                    </button>
+
+                    @if (
+                      hasRun() &&
+                      !errorMessage() &&
+                      (running() || telemetry().length > 0)
+                    ) {
+                      <button
+                        type="button"
+                        class="minimize-btn"
+                        [attr.title]="isMinimized() ? 'Expand graphs' : 'Minimize graphs'"
+                        [attr.aria-label]="isMinimized() ? 'Expand graphs' : 'Minimize graphs'"
+                        (click)="toggleMinimized()"
+                      >
+                        {{ isMinimized() ? '+' : '−' }}
+                      </button>
+                    }
+                  </div>
+                }
               </div>
-              <div class="vehicle-name">{{ vehicle.name }}</div>
-            </button>
+
+              @if (
+                selectedVehicleId() === vehicle.id &&
+                hasRun() &&
+                !isMinimized() &&
+                !errorMessage() &&
+                (running() || telemetry().length > 0)
+              ) {
+                <div class="vehicle-results">
+                  <!-- KPI Summary -->
+                  <section class="kpi-strip" aria-label="Orbital prediction summary">
+                    <div class="kpi-card">
+                      <label>Time to Orbit / Burn</label>
+                      <strong>{{ formattedTotalTime() }}</strong>
+                      <span>{{ totalTimeSeconds() }} s simulated</span>
+                    </div>
+                    <div class="kpi-card">
+                      <label>Final / Peak Velocity</label>
+                      <strong>{{ peakVelocityKmS() | number: '1.2-2' }} km/s</strong>
+                      <span>{{ peakVelocity() | number: '1.0-0' }} m/s</span>
+                    </div>
+                    <div class="kpi-card">
+                      <label>Peak Altitude</label>
+                      <strong>{{ peakAltitude() | number: '1.0-0' }} m</strong>
+                      <span>Vertical apogee</span>
+                    </div>
+                    <div class="kpi-card">
+                      <label>Final Pitch Angle</label>
+                      <strong>{{ finalAngle() | number: '1.1-1' }}°</strong>
+                      <span>{{ packetCount() }} telemetry packets</span>
+                    </div>
+                  </section>
+
+                  <!-- Telemetry Charts -->
+                  <section class="charts-grid" aria-label="Launch telemetry charts">
+                    <app-telemetry-chart
+                      title="Velocity vs Time"
+                      subtitle="Ascent velocity profile (km/s)"
+                      xLabel="Time"
+                      yLabel="Velocity"
+                      xUnit="s"
+                      yUnit="km/s"
+                      accentColor="#10b981"
+                      [data]="velocitySeries()"
+                      [stageMarkers]="stageMarkers()"
+                    />
+
+                    <app-telemetry-chart
+                      title="Pitch Angle vs Time"
+                      subtitle="Gravity turn pitch program (90° vertical → orbital)"
+                      xLabel="Time"
+                      yLabel="Angle"
+                      xUnit="s"
+                      yUnit="°"
+                      accentColor="#f59e0b"
+                      [data]="angleSeries()"
+                      [stageMarkers]="stageMarkers()"
+                    />
+
+                    <app-telemetry-chart
+                      title="Altitude vs Time"
+                      subtitle="Vertical ascent above launch pad"
+                      xLabel="Time"
+                      yLabel="Altitude"
+                      xUnit="s"
+                      yUnit="m"
+                      accentColor="#38bdf8"
+                      [data]="altitudeSeries()"
+                      [stageMarkers]="stageMarkers()"
+                    />
+
+                    <app-telemetry-chart
+                      title="Flight Trajectory (Altitude vs Downrange)"
+                      subtitle="2D Earth-to-orbit flight path"
+                      xLabel="Downrange"
+                      yLabel="Altitude"
+                      xUnit="m"
+                      yUnit="m"
+                      accentColor="#a855f7"
+                      [data]="trajectorySeries()"
+                    />
+                  </section>
+                </div>
+              }
+            </article>
           }
         </div>
       </section>
-
-      <!-- Selected Vehicle Simulation Workspace -->
-      @if (selectedVehicle(); as vehicle) {
-        <section class="active-vehicle-panel" aria-label="Selected vehicle simulation">
-          <div class="active-panel-head">
-            <div class="active-vehicle-info">
-              <div class="vehicle-top">
-                <span class="agency-badge">{{ vehicle.agency }}</span>
-                <span class="orbit-badge">{{ vehicle.targetOrbit }}</span>
-              </div>
-              <h2>{{ vehicle.name }}</h2>
-            </div>
-
-            <div class="active-panel-actions">
-              @if (hasRun() && !errorMessage() && (running() || telemetry().length > 0)) {
-                <button
-                  type="button"
-                  class="minimize-btn"
-                  (click)="toggleMinimized()"
-                >
-                  {{ isMinimized() ? 'Show Graphs ▾' : 'Minimize Graphs ▴' }}
-                </button>
-              }
-
-              <button
-                type="button"
-                class="run-btn"
-                [disabled]="running()"
-                (click)="startSimulation()"
-              >
-                @if (running()) {
-                  Simulating ({{ packetCount() }} pts)...
-                } @else {
-                  Run Launch Stimulation
-                }
-              </button>
-            </div>
-          </div>
-
-          @if (
-            hasRun() &&
-            !isMinimized() &&
-            !errorMessage() &&
-            (running() || telemetry().length > 0)
-          ) {
-            <div class="vehicle-results">
-              <!-- KPI Summary -->
-              <section class="kpi-strip" aria-label="Orbital prediction summary">
-                <div class="kpi-card">
-                  <label>Time to Orbit / Burn</label>
-                  <strong>{{ formattedTotalTime() }}</strong>
-                  <span>{{ totalTimeSeconds() }} s simulated</span>
-                </div>
-                <div class="kpi-card">
-                  <label>Final / Peak Velocity</label>
-                  <strong>{{ peakVelocityKmS() | number: '1.2-2' }} km/s</strong>
-                  <span>{{ peakVelocity() | number: '1.0-0' }} m/s</span>
-                </div>
-                <div class="kpi-card">
-                  <label>Peak Altitude</label>
-                  <strong>{{ peakAltitude() | number: '1.0-0' }} m</strong>
-                  <span>Vertical apogee</span>
-                </div>
-                <div class="kpi-card">
-                  <label>Final Pitch Angle</label>
-                  <strong>{{ finalAngle() | number: '1.1-1' }}°</strong>
-                  <span>{{ packetCount() }} telemetry packets</span>
-                </div>
-              </section>
-
-              <!-- Telemetry Charts -->
-              <section class="charts-grid" aria-label="Launch telemetry charts">
-                <app-telemetry-chart
-                  title="Velocity vs Time"
-                  subtitle="Ascent velocity profile (km/s)"
-                  xLabel="Time"
-                  yLabel="Velocity"
-                  xUnit="s"
-                  yUnit="km/s"
-                  accentColor="#10b981"
-                  [data]="velocitySeries()"
-                  [stageMarkers]="stageMarkers()"
-                />
-
-                <app-telemetry-chart
-                  title="Pitch Angle vs Time"
-                  subtitle="Gravity turn pitch program (90° vertical → orbital)"
-                  xLabel="Time"
-                  yLabel="Angle"
-                  xUnit="s"
-                  yUnit="°"
-                  accentColor="#f59e0b"
-                  [data]="angleSeries()"
-                  [stageMarkers]="stageMarkers()"
-                />
-
-                <app-telemetry-chart
-                  title="Altitude vs Time"
-                  subtitle="Vertical ascent above launch pad"
-                  xLabel="Time"
-                  yLabel="Altitude"
-                  xUnit="s"
-                  yUnit="m"
-                  accentColor="#38bdf8"
-                  [data]="altitudeSeries()"
-                  [stageMarkers]="stageMarkers()"
-                />
-
-                <app-telemetry-chart
-                  title="Flight Trajectory (Altitude vs Downrange)"
-                  subtitle="2D Earth-to-orbit flight path"
-                  xLabel="Downrange"
-                  yLabel="Altitude"
-                  xUnit="m"
-                  yUnit="m"
-                  accentColor="#a855f7"
-                  [data]="trajectorySeries()"
-                />
-              </section>
-            </div>
-          }
-        </section>
-      }
     </main>
   `,
   styles: [
@@ -435,100 +446,106 @@ import {
         color: #8b92a1;
       }
 
-      .vehicle-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-        gap: 0.75rem;
-      }
-
-      .vehicle-card {
-        text-align: left;
-        background: #0d0f14;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 12px;
-        padding: 0.9rem 1rem;
-        color: #f4f4f5;
-        cursor: pointer;
+      .vehicle-list {
         display: flex;
         flex-direction: column;
-        gap: 0.42rem;
+        gap: 0.7rem;
+      }
+
+      .vehicle-box {
+        position: relative;
+        width: 100%;
+        background: #0d0f14;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 14px;
+        overflow: hidden;
         transition: border-color 0.16s ease, background 0.16s ease;
       }
 
-      .vehicle-card:hover:not(:disabled) {
+      .vehicle-box:hover:not(.disabled) {
         border-color: rgba(255, 255, 255, 0.24);
-        background: #131722;
+        background: #121620;
       }
 
-      .vehicle-card.selected {
-        border-color: #10b981;
-        background: rgba(16, 185, 129, 0.1);
+      .vehicle-box.selected {
+        border-color: rgba(16, 185, 129, 0.55);
+        background: linear-gradient(180deg, rgba(16, 185, 129, 0.08) 0%, #0b0d12 96px);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
       }
 
-      .vehicle-card:disabled {
+      .vehicle-box.disabled {
         opacity: 0.55;
-        cursor: not-allowed;
       }
 
-      .active-vehicle-panel {
-        background: linear-gradient(180deg, rgba(16, 185, 129, 0.08) 0%, #0b0d12 110px);
-        border: 1px solid rgba(16, 185, 129, 0.45);
-        border-radius: 14px;
-        overflow: hidden;
-        box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
-      }
-
-      .active-panel-head {
+      .vehicle-box-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 0.85rem;
-        padding: 1rem 1.15rem;
+        padding: 0.9rem 1.1rem;
         flex-wrap: wrap;
       }
 
-      .active-vehicle-info {
+      .vehicle-box-trigger {
+        flex: 1;
+        min-width: 180px;
+        text-align: left;
+        background: transparent;
+        border: none;
+        padding: 0;
+        color: #f4f4f5;
+        cursor: pointer;
         display: flex;
         flex-direction: column;
         gap: 0.35rem;
       }
 
-      .active-vehicle-info h2 {
-        margin: 0;
-        font-size: 1.15rem;
-        font-weight: 700;
-        color: #f4f4f5;
+      .vehicle-box-trigger:disabled {
+        cursor: not-allowed;
       }
 
-      .active-panel-actions {
+      .vehicle-meta-row {
         display: flex;
         align-items: center;
-        gap: 0.65rem;
+        gap: 0.6rem;
+        font-size: 0.72rem;
+      }
+
+      .vehicle-box-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
         flex-wrap: wrap;
       }
 
       .minimize-btn {
-        background: rgba(255, 255, 255, 0.06);
-        color: #e4e4e7;
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        border-radius: 10px;
-        padding: 0.62rem 1rem;
-        font-size: 0.84rem;
-        font-weight: 600;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: transparent;
+        color: #a1a1aa;
+        border: none;
+        font-size: 1.25rem;
+        font-weight: 500;
+        line-height: 1;
         cursor: pointer;
-        transition: border-color 0.15s ease, background 0.15s ease;
+        flex-shrink: 0;
+        transition: color 0.15s ease, transform 0.15s ease;
       }
 
       .minimize-btn:hover {
-        border-color: rgba(255, 255, 255, 0.35);
-        background: rgba(255, 255, 255, 0.12);
+        color: #ffffff;
+        transform: scale(1.12);
       }
 
       .vehicle-results {
         display: flex;
         flex-direction: column;
         gap: 1.1rem;
-        padding: 1rem 1.15rem 1.2rem;
+        padding: 1rem 1.1rem 1.2rem;
         border-top: 1px solid rgba(255, 255, 255, 0.08);
       }
 
@@ -681,27 +698,31 @@ import {
           width: 100%;
         }
 
-        .vehicle-grid {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 0.6rem;
-        }
-
-        .vehicle-card {
-          padding: 0.78rem 0.85rem;
-        }
-
-        .active-panel-head {
+        .vehicle-box-head {
           padding: 0.85rem 0.9rem;
         }
 
-        .active-panel-actions {
+        .vehicle-box-head.has-minimize {
+          padding-right: 2.6rem;
+        }
+
+        .minimize-btn {
+          position: absolute;
+          top: 0.45rem;
+          right: 0.55rem;
+        }
+
+        .vehicle-box-trigger {
+          min-width: 0;
           width: 100%;
         }
 
-        .active-panel-actions .minimize-btn,
-        .active-panel-actions .run-btn {
+        .vehicle-box-actions {
+          width: 100%;
+        }
+
+        .vehicle-box-actions .run-btn {
           flex: 1;
-          min-width: 130px;
         }
 
         .vehicle-results {
@@ -711,12 +732,6 @@ import {
         .kpi-strip {
           grid-template-columns: repeat(2, minmax(0, 1fr));
           gap: 0.65rem;
-        }
-      }
-
-      @media (max-width: 400px) {
-        .vehicle-grid {
-          grid-template-columns: 1fr;
         }
       }
     `,
@@ -740,6 +755,21 @@ export class LaunchSimulationComponent implements OnInit, OnDestroy {
   });
 
   readonly stageMarkers = computed<StageMarker[]>(() => {
+    const pts = this.telemetry();
+    if (pts.length > 0 && pts[0].Stage !== undefined) {
+      const markers: StageMarker[] = [];
+      let currentStage = pts[0].Stage;
+      for (let i = 1; i < pts.length; i++) {
+        const s = pts[i].Stage;
+        if (s !== undefined && s !== currentStage) {
+          markers.push({ x: pts[i - 1].Time, label: `S${currentStage} MECO` });
+          currentStage = s;
+        }
+      }
+      markers.push({ x: pts[pts.length - 1].Time, label: `S${currentStage} MECO` });
+      return markers;
+    }
+
     const v = this.selectedVehicle();
     if (!v) return [];
     const markers: StageMarker[] = [];
@@ -825,7 +855,7 @@ export class LaunchSimulationComponent implements OnInit, OnDestroy {
   }
 
   selectVehicle(vehicleId: string): void {
-    if (this.running()) return;
+    if (this.running() || vehicleId === this.selectedVehicleId()) return;
     this.selectedVehicleId.set(vehicleId);
     this.hasRun.set(false);
     this.isMinimized.set(false);

@@ -41,6 +41,7 @@ const FALLBACK_VEHICLES: LaunchVehicleConfig[] = [
       { stage: 'booster', thrustN: 9114000, ispS: 262, dryMassKg: 40800, fuelMassKg: 211000, burnTimeS: 105, diameterM: 2.8 },
       { stage: 'propellant', thrustN: 799000, ispS: 293, dryMassKg: 5300, fuelMassKg: 41500, burnTimeS: 150, diameterM: 2.8 },
       { stage: 'cryogenic', thrustN: 240000, ispS: 295, dryMassKg: 1100, fuelMassKg: 7600, burnTimeS: 83, diameterM: 2 },
+      { stage: 'upper', thrustN: 14700, ispS: 308, dryMassKg: 873, fuelMassKg: 2500, burnTimeS: 525, diameterM: 1.3 },
     ],
   },
   {
@@ -51,7 +52,6 @@ const FALLBACK_VEHICLES: LaunchVehicleConfig[] = [
     stages: [
       { stage: 'booster', thrustN: 7607000, ispS: 283, dryMassKg: 25600, fuelMassKg: 395700, burnTimeS: 162, diameterM: 3.66 },
       { stage: 'propellant', thrustN: 981000, ispS: 348, dryMassKg: 4500, fuelMassKg: 92670, burnTimeS: 397, diameterM: 3.66 },
-      { stage: 'cryogenic', thrustN: 0, ispS: 1, dryMassKg: 0, fuelMassKg: 0, burnTimeS: 0, diameterM: 3.66 },
     ],
   },
   {

@@ -107,8 +107,9 @@ export interface StageMarker {
                 class="stage-line"
               />
               <text
-                [attr.x]="marker.px + 4"
+                [attr.x]="marker.alignEnd ? marker.px - 4 : marker.px + 4"
                 [attr.y]="padTop + 12"
+                [attr.text-anchor]="marker.alignEnd ? 'end' : 'start'"
                 class="stage-label"
               >
                 {{ marker.label }}
@@ -402,12 +403,17 @@ export class TelemetryChartComponent {
 
   readonly mappedMarkers = computed(() => {
     const { minX, maxX } = this.bounds();
+    const rightEdge = this.padLeft + this.plotWidth;
     return this.stageMarkers()
-      .filter((m) => m.x > minX && m.x < maxX)
-      .map((m) => ({
-        label: m.label,
-        px: this.padLeft + ((m.x - minX) / (maxX - minX)) * this.plotWidth,
-      }));
+      .filter((m) => m.x > minX && m.x <= maxX)
+      .map((m) => {
+        const px = this.padLeft + ((m.x - minX) / (maxX - minX)) * this.plotWidth;
+        return {
+          label: m.label,
+          px,
+          alignEnd: px > rightEdge - 56,
+        };
+      });
   });
 
   readonly latestPoint = computed(() => {
