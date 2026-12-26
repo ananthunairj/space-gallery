@@ -57,13 +57,13 @@ import { MobileNavService } from '../../../core/services/mobile-nav.service';
           <span>ISRO Vehicles</span>
         </a>
 
-        <a routerLink="/cosmos" routerLinkActive="active" (click)="mobileNav.close()">
+        <a routerLink="/launch-stimulation" routerLinkActive="active" (click)="mobileNav.close()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-            <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
-            <circle cx="18.5" cy="17.5" r="1.5" />
-            <circle cx="6" cy="18" r="1" />
+            <path d="M3 19c4-7 9-12 17-15" />
+            <path d="M15 4h5v5" />
+            <path d="M4 20h16" />
           </svg>
-          <span>Cosmic Feed</span>
+          <span>Launch Stimulation</span>
         </a>
 
         <a routerLink="/epic-image" routerLinkActive="active" (click)="mobileNav.close()">
@@ -75,13 +75,21 @@ import { MobileNavService } from '../../../core/services/mobile-nav.service';
           <span>Earth Observatory</span>
         </a>
 
-        <a routerLink="/launch-stimulation" routerLinkActive="active" (click)="mobileNav.close()">
+        <a routerLink="/cosmos" routerLinkActive="active" (click)="mobileNav.close()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-            <path d="M3 19c4-7 9-12 17-15" />
-            <path d="M15 4h5v5" />
-            <path d="M4 20h16" />
+            <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
+            <circle cx="18.5" cy="17.5" r="1.5" />
+            <circle cx="6" cy="18" r="1" />
           </svg>
-          <span>Launch Stimulation</span>
+          <span>Cosmic Feed</span>
+        </a>
+
+        <a routerLink="/personal-archive" routerLinkActive="active" (click)="mobileNav.close()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 22V5.5z" />
+            <path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5A2.5 2.5 0 0 1 20 22V5.5z" />
+          </svg>
+          <span>Personal Archive</span>
         </a>
       </nav>
     </aside>

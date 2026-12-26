@@ -178,6 +178,12 @@ export interface StageMarker {
   `,
   styles: [
     `
+      :host {
+        display: block;
+        width: 100%;
+        min-width: 0;
+      }
+
       .chart-card {
         background: #0d0f14;
         border: 1px solid rgba(255, 255, 255, 0.08);
@@ -256,11 +262,17 @@ export interface StageMarker {
 
       @media (max-width: 640px) {
         .chart-card {
-          padding: 0.9rem 0.95rem;
+          padding: 0.7rem 0.35rem 0.8rem;
+          border-radius: 10px;
+          gap: 0.55rem;
+        }
+
+        .chart-header {
+          padding: 0 0.35rem;
         }
 
         .chart-body {
-          height: 210px;
+          height: 220px;
         }
       }
 
@@ -319,8 +331,8 @@ export class TelemetryChartComponent {
 
   readonly width = 620;
   readonly height = 250;
-  readonly padLeft = 56;
-  readonly padRight = 18;
+  readonly padLeft = 50;
+  readonly padRight = 10;
   readonly padTop = 16;
   readonly padBottom = 36;
   readonly plotWidth = this.width - this.padLeft - this.padRight;

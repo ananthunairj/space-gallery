@@ -3,36 +3,74 @@
     <div>
       <a class="back-link" routerLink="/">← Back to Space Gallery</a>
       <h1>Earth Observatory</h1>
-      <p>
-        Full-disk sunlit Earth imagery captured from deep-space orbit. Captures are available from
-        6 days prior to today ({{ maxAvailableDate }} and earlier).
-      </p>
+      <p>Full-disk sunlit Earth imagery captured from deep-space orbit.</p>
     </div>
 
     <div class="date-control">
-      <label for="image-date">Observation Date (up to {{ maxAvailableDate }})</label>
-      <input
-        id="image-date"
-        type="date"
-        [value]="selectedDate()"
-        [max]="maxAvailableDate"
-        (change)="onDateChange($event)"
-      />
-    </div>
-  </div>
-
-  <div class="available-dates" aria-label="Available observation dates">
-    <span class="dates-label">Available Dates:</span>
-    <div class="date-pills">
-      @for (date of availableDates(); track date) {
+      <label id="image-date-label">Observation Date (up to {{ maxAvailableDate() }})</label>
+      <div class="date-picker-row">
         <button
           type="button"
-          class="date-pill"
-          [class.active]="selectedDate() === date"
-          (click)="selectDate(date)"
+          class="date-trigger"
+          aria-labelledby="image-date-label"
+          [attr.aria-expanded]="calendarOpen()"
+          (click)="toggleCalendar()"
         >
-          {{ date }}
+          <span>{{ selectedDate() }}</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="3" />
+            <path d="M16 2v4M8 2v4M3 10h18" />
+          </svg>
         </button>
+      </div>
+
+      @if (calendarOpen()) {
+        <div class="calendar-popover" role="dialog" aria-label="Select observation date">
+          <div class="cal-head">
+            <button type="button" class="cal-nav" aria-label="Previous month" (click)="prevMonth()">
+              ‹
+            </button>
+            <strong>{{ monthLabel() }}</strong>
+            <button
+              type="button"
+              class="cal-nav"
+              [disabled]="!canGoNextMonth()"
+              aria-label="Next month"
+              (click)="nextMonth()"
+            >
+              ›
+            </button>
+          </div>
+
+          <div class="cal-weekdays" aria-hidden="true">
+            @for (wd of weekdays; track wd) {
+              <span>{{ wd }}</span>
+            }
+          </div>
+
+          <div class="cal-grid">
+            @for (cell of calendarDays(); track cell.dateStr) {
+              <button
+                type="button"
+                class="cal-day"
+                [class.muted]="!cell.inMonth"
+                [class.selected]="pendingDate() === cell.dateStr"
+                [disabled]="cell.disabled"
+                [attr.aria-disabled]="cell.disabled"
+                (click)="pickCalendarDay(cell)"
+              >
+                {{ cell.dayNum }}
+              </button>
+            }
+          </div>
+
+          <div class="cal-footer">
+            <div class="cal-actions">
+              <button type="button" class="cal-btn" (click)="cancelCalendar()">Cancel</button>
+              <button type="button" class="cal-btn ok" (click)="confirmCalendarDate()">OK</button>
+            </div>
+          </div>
+        </div>
       }
     </div>
   </div>
@@ -45,8 +83,10 @@
     <p class="error" role="alert">{{ errorMessage() }}</p>
   }
 
-  @if (!loading() && !errorMessage() && images().length === 0) {
-    <p class="status-text">No captures available for {{ selectedDate() }}. Select another date above.</p>
+  @if (hasAttemptedLoad() && !loading() && !errorMessage() && images().length === 0) {
+    <p class="status-text">
+      No captures recorded for {{ selectedDate() }}. Choose another date from the calendar.
+    </p>
   }
 
   <section class="image-grid" aria-label="Earth imagery">

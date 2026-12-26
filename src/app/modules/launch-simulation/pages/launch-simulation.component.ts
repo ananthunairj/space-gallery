@@ -677,6 +677,11 @@ import {
         gap: 1rem;
       }
 
+      .charts-grid app-telemetry-chart {
+        width: 100%;
+        min-width: 0;
+      }
+
       @media (max-width: 960px) {
         .charts-grid {
           grid-template-columns: 1fr;
@@ -685,8 +690,8 @@ import {
 
       @media (max-width: 640px) {
         .sim-page {
-          padding: 1.25rem 1rem 3rem;
-          gap: 1.25rem;
+          padding: 1rem 0.6rem 2.5rem;
+          gap: 1.1rem;
         }
 
         .header-actions {
@@ -726,12 +731,17 @@ import {
         }
 
         .vehicle-results {
-          padding: 0.85rem;
+          padding: 0.65rem 0.35rem 0.85rem;
+          gap: 0.85rem;
+        }
+
+        .charts-grid {
+          gap: 0.75rem;
         }
 
         .kpi-strip {
           grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 0.65rem;
+          gap: 0.55rem;
         }
       }
     `,

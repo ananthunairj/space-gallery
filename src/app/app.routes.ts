@@ -31,5 +31,12 @@ export const routes: Routes = [
         (m) => m.LaunchSimulationComponent
       ),
   },
+  {
+    path: 'personal-archive',
+    loadComponent: () =>
+      import('./modules/personal-archive/pages/personal-archive.component').then(
+        (m) => m.PersonalArchiveComponent
+      ),
+  },
   { path: '**', redirectTo: '' },
 ];
