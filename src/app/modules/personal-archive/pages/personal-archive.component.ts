@@ -75,9 +75,27 @@ const ARCHIVE_BOOKS: ArchiveBook[] = [
     spreadAspect: 1.416,
     pages: buildPages('assets/personal_notes/equation%20proof', 5),
   },
+  {
+    id: 'world-space-week-certificate',
+    title: 'World Space Week 2019',
+    subtitle: '',
+    tag: 'CERTIFICATE',
+    folderId: null,
+    folderName: null,
+    pageAspect: 1.373,
+    spreadAspect: 1.373,
+    pages: [
+      {
+        number: 1,
+        src: 'assets/book_snap/Cerificate.png',
+        label: 'Certificate',
+      },
+    ],
+  },
 ];
 
 const ROOT_BOOK = ARCHIVE_BOOKS[0];
+const CERTIFICATE_BOOK = ARCHIVE_BOOKS[3];
 const NOTES_FOLDER_BOOKS = ARCHIVE_BOOKS.filter(
   (b) => b.folderId === 'digitizing-notes'
 );
@@ -180,6 +198,24 @@ type FlipDirection = 'next' | 'prev' | null;
                 <h2>Digitizing My Notes</h2>
                 <p>Schrodinger Variations and Schrodinger Equation Proof notebooks.</p>
                 <span class="entry-cta">Open Folder →</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              class="entry-card cert-entry"
+              (click)="openBook(certBook.id)"
+            >
+              <div class="entry-thumb book-cover-thumb">
+                <img [src]="certBook.pages[0].src" [alt]="certBook.title" loading="lazy" />
+              </div>
+              <div class="entry-body">
+                <div class="entry-badges">
+                  <span class="type-badge cert-badge">{{ certBook.tag }}</span>
+                  <span class="count-badge">1 page</span>
+                </div>
+                <h2>{{ certBook.title }}</h2>
+                <span class="entry-cta">Open Certificate →</span>
               </div>
             </button>
           </section>
@@ -454,34 +490,36 @@ type FlipDirection = 'next' | 'prev' | null;
             }
           </div>
 
-          <!-- Minimal Page Jump Strip -->
-          <nav class="page-dots" aria-label="Jump to page">
-            @if (!isMobile()) {
-              @for (s of spreadList(); track s) {
-                <button
-                  type="button"
-                  class="dot-pill"
-                  [class.active]="spreadIndex() === s"
-                  [disabled]="flipDir() !== null"
-                  (click)="jumpToSpread(s)"
-                >
-                  {{ spreadDotLabel(s) }}
-                </button>
+          @if (activePages().length > 1) {
+            <!-- Minimal Page Jump Strip -->
+            <nav class="page-dots" aria-label="Jump to page">
+              @if (!isMobile()) {
+                @for (s of spreadList(); track s) {
+                  <button
+                    type="button"
+                    class="dot-pill"
+                    [class.active]="spreadIndex() === s"
+                    [disabled]="flipDir() !== null"
+                    (click)="jumpToSpread(s)"
+                  >
+                    {{ spreadDotLabel(s) }}
+                  </button>
+                }
+              } @else {
+                @for (p of activePages(); track p.number; let idx = $index) {
+                  <button
+                    type="button"
+                    class="dot-pill"
+                    [class.active]="mobileIndex() === idx"
+                    [disabled]="flipDir() !== null"
+                    (click)="jumpToMobilePage(idx)"
+                  >
+                    {{ p.number }}
+                  </button>
+                }
               }
-            } @else {
-              @for (p of activePages(); track p.number; let idx = $index) {
-                <button
-                  type="button"
-                  class="dot-pill"
-                  [class.active]="mobileIndex() === idx"
-                  [disabled]="flipDir() !== null"
-                  (click)="jumpToMobilePage(idx)"
-                >
-                  {{ p.number }}
-                </button>
-              }
-            }
-          </nav>
+            </nav>
+          }
         </section>
       }
 
@@ -637,8 +675,17 @@ type FlipDirection = 'next' | 'prev' | null;
       }
 
       .book-cover-thumb img,
-      .mini-stack img { object-fit: cover; display: block; }
-      .book-cover-thumb img { width: 100%; height: 100%; }
+      .mini-stack img {
+        object-fit: cover;
+        display: block;
+        filter: blur(2.6px) brightness(0.92);
+      }
+
+      .book-cover-thumb img {
+        width: 100%;
+        height: 100%;
+        transform: scale(1.06);
+      }
 
       .thumb-spine {
         position: absolute;
@@ -738,6 +785,15 @@ type FlipDirection = 'next' | 'prev' | null;
         color: #d8b4fe;
         border-color: rgba(168, 85, 247, 0.35);
       }
+
+      .cert-badge {
+        background: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+        border-color: rgba(16, 185, 129, 0.35);
+      }
+
+      .cert-entry:hover { border-color: rgba(16, 185, 129, 0.48); }
+      .cert-entry .entry-cta { color: #6ee7b7; }
 
       .count-badge {
         font-size: 0.72rem;
@@ -1142,6 +1198,7 @@ type FlipDirection = 'next' | 'prev' | null;
 })
 export class PersonalArchiveComponent implements OnInit, OnDestroy {
   readonly rootBook = ROOT_BOOK;
+  readonly certBook = CERTIFICATE_BOOK;
   readonly notesFolderBooks = NOTES_FOLDER_BOOKS;
 
   // Starts closed (file explorer view) so user picks a book or folder first
