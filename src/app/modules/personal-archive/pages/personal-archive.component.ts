@@ -268,29 +268,34 @@ type FlipDirection = 'next' | 'prev' | null;
             </nav>
           </div>
 
-          <span class="page-counter">
-            @if (isMobile()) {
-              Page {{ mobileIndex() + 1 }} of {{ activePages().length }}
-            } @else {
-              {{ desktopCounterLabel() }} of {{ activePages().length }}
-            }
-          </span>
+          @if (!isCertificate()) {
+            <span class="page-counter">
+              @if (isMobile()) {
+                Page {{ mobileIndex() + 1 }} of {{ activePages().length }}
+              } @else {
+                {{ desktopCounterLabel() }} of {{ activePages().length }}
+              }
+            </span>
+          }
         </header>
 
         <section class="book-stage" [attr.aria-label]="activeBook()!.title + ' interactive book'">
-          <div class="book-viewport">
+          <div class="book-viewport" [class.cert-viewport]="isCertificate()">
             @if (!isMobile()) {
               <!-- DESKTOP / TABLET: FULL-BLEED TWO-PAGE OR SINGLE-PAGE BOOK -->
               <div
                 class="book-shell"
                 [class.single-spread]="isSinglePageSpread()"
+                [class.certificate-frame]="isCertificate()"
                 [class.flipping-to-single]="flipDir() === 'next' && !visibleRightPage()"
                 [style.--spread-aspect]="isSinglePageSpread() ? activeBook()!.pageAspect : activeBook()!.spreadAspect"
                 (touchstart)="onTouchStart($event)"
                 (touchend)="onTouchEnd($event)"
               >
-                <div class="stack-edge stack-left" aria-hidden="true"></div>
-                @if (!isSinglePageSpread() && !(flipDir() === 'next' && !visibleRightPage())) {
+                @if (!isCertificate()) {
+                  <div class="stack-edge stack-left" aria-hidden="true"></div>
+                }
+                @if (!isCertificate() && !isSinglePageSpread() && !(flipDir() === 'next' && !visibleRightPage())) {
                   <div class="stack-edge stack-right" aria-hidden="true"></div>
                 }
 
@@ -303,8 +308,10 @@ type FlipDirection = 'next' | 'prev' | null;
                     @if (visibleLeftPage(); as left) {
                       <div class="page-sheet">
                         <img [src]="left.src" [alt]="left.label" decoding="async" />
-                        <div class="page-vignette left-vignette" aria-hidden="true"></div>
-                        <span class="page-num left-num">{{ left.number }}</span>
+                        @if (!isCertificate()) {
+                          <div class="page-vignette left-vignette" aria-hidden="true"></div>
+                          <span class="page-num left-num">{{ left.number }}</span>
+                        }
                         <button
                           type="button"
                           class="zoom-pill left-zoom"
@@ -418,16 +425,21 @@ type FlipDirection = 'next' | 'prev' | null;
               >
                 <div
                   class="mobile-book-frame"
+                  [class.certificate-frame]="isCertificate()"
                   [style.--mobile-aspect]="activeBook()!.pageAspect"
                 >
                   <div class="mobile-book-inner">
-                    <div class="mobile-spine-edge" aria-hidden="true"></div>
+                    @if (!isCertificate()) {
+                      <div class="mobile-spine-edge" aria-hidden="true"></div>
+                    }
 
                     @if (mobileUnderlyingPage(); as under) {
                       <div class="mobile-page-layer base-layer">
                         <img [src]="under.src" [alt]="under.label" decoding="async" />
-                        <div class="page-vignette right-vignette" aria-hidden="true"></div>
-                        <span class="page-num right-num">{{ under.number }}</span>
+                        @if (!isCertificate()) {
+                          <div class="page-vignette right-vignette" aria-hidden="true"></div>
+                          <span class="page-num right-num">{{ under.number }}</span>
+                        }
                         <button
                           type="button"
                           class="zoom-pill right-zoom"
@@ -894,6 +906,12 @@ type FlipDirection = 'next' | 'prev' | null;
         padding: 5px 8px;
       }
 
+      .book-shell.certificate-frame {
+        width: min(86cqw, 860px, calc(86cqh * var(--spread-aspect, 1.373)));
+        height: min(86cqh, calc(min(86cqw, 860px) / var(--spread-aspect, 1.373)));
+        padding: 8px;
+      }
+
       .stack-edge {
         position: absolute;
         inset: 8px auto;
@@ -1095,6 +1113,24 @@ type FlipDirection = 'next' | 'prev' | null;
         height: min(100cqh, calc(min(100cqw, 440px) / var(--mobile-aspect, 0.72)));
       }
 
+      .mobile-book-frame.certificate-frame {
+        width: min(92vw, 440px, calc(72dvh * var(--mobile-aspect, 1.373)));
+        height: min(72dvh, calc(min(92vw, 440px) / var(--mobile-aspect, 1.373)));
+        margin: auto;
+        padding: 6px;
+      }
+
+      .book-viewport.cert-viewport {
+        display: grid;
+        place-items: center;
+        min-height: calc(100dvh - 135px);
+      }
+
+      .cert-viewport .mobile-book-wrap {
+        height: auto;
+        margin: auto;
+      }
+
       .mobile-spine-edge {
         position: absolute;
         inset: 0 auto 0 0;
@@ -1255,6 +1291,10 @@ export class PersonalArchiveComponent implements OnInit, OnDestroy {
       this.flipDir() === null &&
       this.visibleLeftPage() !== null &&
       this.visibleRightPage() === null
+  );
+
+  readonly isCertificate = computed<boolean>(
+    () => this.activeBook()?.tag === 'CERTIFICATE'
   );
 
   readonly mobileUnderlyingPage = computed<BookPage | null>(() => {
