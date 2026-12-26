@@ -32,6 +32,12 @@
   box-sizing: border-box;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+
+canvas {
+  -webkit-tap-highlight-color: transparent;
+  outline: none;
 }
 
 *::-webkit-scrollbar {

@@ -187,6 +187,8 @@ type DragActionMode = 'rotate' | 'move';
         touch-action: none;
         user-select: none;
         -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        outline: none;
         background: radial-gradient(circle at 50% 42%, #14171f 0%, #06070a 80%);
       }
 
