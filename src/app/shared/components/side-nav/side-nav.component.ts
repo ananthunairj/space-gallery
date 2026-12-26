@@ -54,7 +54,7 @@ import { MobileNavService } from '../../../core/services/mobile-nav.service';
             <path d="M7 13l-3 3.5V19l3-1M17 13l3 3.5V19l-3-1" />
             <circle cx="12" cy="9" r="1.5" />
           </svg>
-          <span>ISRO 3D Hangar</span>
+          <span>ISRO Vehicles</span>
         </a>
 
         <a routerLink="/cosmos" routerLinkActive="active" (click)="mobileNav.close()">

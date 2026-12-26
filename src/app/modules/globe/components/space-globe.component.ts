@@ -121,22 +121,50 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
             </button>
           </div>
 
-          <div class="country-finder">
-            <input
-              type="text"
-              list="country-options"
-              [(ngModel)]="countryQuery"
-              (change)="flyToCountry()"
-              (keydown.enter)="flyToCountry()"
-              placeholder="Locate country (e.g. India)..."
-              aria-label="Locate country on globe"
-            />
-            <datalist id="country-options">
-              @for (name of countryNames(); track name) {
-                <option [value]="name"></option>
-              }
-            </datalist>
-            <button type="button" (click)="flyToCountry()">Go</button>
+          <div class="country-finder-wrap">
+            <div class="country-finder">
+              <svg
+                class="finder-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" />
+              </svg>
+              <input
+                type="text"
+                [(ngModel)]="countryQuery"
+                (focus)="onCountryInputFocus()"
+                (blur)="onCountryInputBlur()"
+                (ngModelChange)="onCountryQueryChange($event)"
+                (keydown.enter)="flyToCountry()"
+                placeholder="Locate country (e.g. India)..."
+                aria-label="Locate country on globe"
+                autocomplete="off"
+              />
+              <button type="button" class="finder-btn" (click)="flyToCountry()">Search</button>
+            </div>
+
+            @if (countryDropdownOpen() && filteredCountryNames().length > 0) {
+              <ul class="country-dropdown" role="listbox" aria-label="Matching countries">
+                @for (name of filteredCountryNames(); track name) {
+                  <li>
+                    <button
+                      type="button"
+                      class="country-option"
+                      (mousedown)="selectCountryOption(name, $event)"
+                      (click)="selectCountryOption(name)"
+                    >
+                      <span>{{ name }}</span>
+                      <span class="option-arrow" aria-hidden="true">↗</span>
+                    </button>
+                  </li>
+                }
+              </ul>
+            }
           </div>
         </div>
 
@@ -367,16 +395,33 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         box-shadow: 0 0 8px #10b981;
       }
 
+      .country-finder-wrap {
+        position: relative;
+        pointer-events: auto;
+      }
+
       .country-finder {
         display: inline-flex;
         align-items: center;
-        gap: 0.25rem;
-        padding: 0.22rem 0.25rem 0.22rem 0.65rem;
-        border-radius: 8px;
-        background: rgba(11, 13, 18, 0.86);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        backdrop-filter: blur(12px);
-        pointer-events: auto;
+        gap: 0.45rem;
+        padding: 0.22rem 0.24rem 0.22rem 0.65rem;
+        border-radius: 9px;
+        background: rgba(11, 13, 18, 0.9);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(14px);
+        transition: border-color 0.18s ease, box-shadow 0.18s ease;
+      }
+
+      .country-finder:focus-within {
+        border-color: rgba(255, 255, 255, 0.34);
+        box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.08);
+      }
+
+      .finder-icon {
+        width: 14px;
+        height: 14px;
+        color: #8b92a1;
+        flex-shrink: 0;
       }
 
       .country-finder input {
@@ -386,24 +431,79 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         outline: none;
         color: #f4f4f5;
         font: inherit;
-        font-size: 0.76rem;
+        font-size: 0.78rem;
       }
 
-      .country-finder button {
+      .country-finder input::placeholder {
+        color: #71717a;
+      }
+
+      .finder-btn {
         border: none;
         border-radius: 6px;
-        padding: 0.28rem 0.62rem;
-        background: rgba(255, 255, 255, 0.12);
-        color: #f4f4f5;
-        font: inherit;
-        font-size: 0.72rem;
-        font-weight: 600;
-        cursor: pointer;
-      }
-
-      .country-finder button:hover {
+        padding: 0.34rem 0.78rem;
         background: #f4f4f5;
         color: #090b0f;
+        font: inherit;
+        font-size: 0.74rem;
+        font-weight: 600;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background 0.16s ease, transform 0.16s ease;
+      }
+
+      .finder-btn:hover {
+        background: #ffffff;
+      }
+
+      .finder-btn:active {
+        transform: scale(0.97);
+      }
+
+      .country-dropdown {
+        position: absolute;
+        top: calc(100% + 0.35rem);
+        left: 0;
+        right: 0;
+        z-index: 30;
+        margin: 0;
+        padding: 0.3rem;
+        list-style: none;
+        max-height: 220px;
+        overflow-y: auto;
+        border-radius: 10px;
+        background: rgba(11, 13, 18, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(16px);
+        box-shadow: 0 16px 36px rgba(0, 0, 0, 0.78);
+      }
+
+      .country-option {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.5rem 0.65rem;
+        border: none;
+        border-radius: 7px;
+        background: transparent;
+        color: #e4e4e7;
+        font: inherit;
+        font-size: 0.78rem;
+        text-align: left;
+        cursor: pointer;
+        transition: background 0.14s ease, color 0.14s ease;
+      }
+
+      .country-option:hover {
+        background: rgba(255, 255, 255, 0.08);
+        color: #ffffff;
+      }
+
+      .option-arrow {
+        color: #71717a;
+        font-size: 0.72rem;
       }
 
       .solar-status-pill {
@@ -658,24 +758,39 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         .hud-right-controls {
           width: 100%;
           justify-content: space-between;
-          gap: 0.35rem;
+          gap: 0.4rem;
+        }
+
+        .hud-pills {
+          width: 100%;
         }
 
         .hud-pill {
-          padding: 0.32rem 0.58rem;
-          font-size: 0.68rem;
+          padding: 0.34rem 0.62rem;
+          font-size: 0.7rem;
+        }
+
+        .country-finder-wrap {
+          width: 100%;
         }
 
         .country-finder {
-          flex: 1;
-          min-width: 140px;
-          max-width: 220px;
+          width: 100%;
+          max-width: none;
+          padding: 0.28rem 0.3rem 0.28rem 0.75rem;
+          border-radius: 10px;
         }
 
         .country-finder input {
+          flex: 1;
           width: 100%;
           min-width: 0;
-          font-size: 0.72rem;
+          font-size: 0.82rem;
+        }
+
+        .finder-btn {
+          padding: 0.4rem 0.9rem;
+          font-size: 0.76rem;
         }
 
         .solar-status-pill {
@@ -724,6 +839,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   readonly locationInfo = signal<GlobeLocationInfo | null>(null);
   readonly visibleLabels = signal<CountryLabelMarker[]>([]);
   readonly countryNames = signal<string[]>([]);
+  readonly filteredCountryNames = signal<string[]>([]);
+  readonly countryDropdownOpen = signal<boolean>(false);
   readonly agencyFilter = signal<AgencyFilter>('ALL');
   readonly timeScale = signal<number>(1);
   readonly totalCount = signal<number>(0);
@@ -874,7 +991,38 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.timeScale.set(this.timeScale() === 1 ? 60 : 1);
   }
 
+  onCountryInputFocus(): void {
+    this.updateFilteredCountries(this.countryQuery);
+    this.countryDropdownOpen.set(true);
+  }
+
+  onCountryInputBlur(): void {
+    setTimeout(() => this.countryDropdownOpen.set(false), 140);
+  }
+
+  onCountryQueryChange(query: string): void {
+    this.updateFilteredCountries(query);
+    this.countryDropdownOpen.set(true);
+  }
+
+  selectCountryOption(name: string, event?: Event): void {
+    event?.preventDefault();
+    this.countryQuery = name;
+    this.countryDropdownOpen.set(false);
+    this.flyToCountry();
+  }
+
+  private updateFilteredCountries(query: string): void {
+    const q = query.trim().toLowerCase();
+    const all = this.countryNames();
+    const matches = q
+      ? all.filter((n) => n.toLowerCase().includes(q)).slice(0, 8)
+      : all.slice(0, 8);
+    this.filteredCountryNames.set(matches);
+  }
+
   flyToCountry(): void {
+    this.countryDropdownOpen.set(false);
     const query = this.countryQuery.trim().toLowerCase();
     if (!query || !this.camera || !this.controls) return;
 
@@ -925,8 +1073,9 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     const width = container.clientWidth || 900;
     const height = container.clientHeight || 640;
 
+    const aspect = width / height;
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 140);
+    this.camera = new THREE.PerspectiveCamera(42, aspect, 0.05, 140);
 
     const initialDir = latLonToCartesian(20, 72, 1);
     this.camera.position.set(initialDir.x * 3.1, initialDir.y * 3.1, initialDir.z * 3.1);
@@ -943,8 +1092,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
     this.controls.minDistance = 1.48;
-    this.controls.maxDistance = 6.5;
-    this.controls.zoomSpeed = 0.85;
+    this.controls.maxDistance = aspect < 1 ? 8.5 : 6.5;
+    this.controls.zoomSpeed = isMobile ? 1.15 : 0.85;
     this.controls.rotateSpeed = 0.6;
     this.controls.autoRotate = this.autoRotate;
     this.controls.autoRotateSpeed = 0.25;
@@ -1551,8 +1700,13 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     const container = this.containerRef.nativeElement;
     const width = container.clientWidth || 900;
     const height = container.clientHeight || 640;
-    this.camera.aspect = width / height;
+    const aspect = width / height;
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
+    if (this.controls) {
+      this.controls.maxDistance = aspect < 1 ? 8.5 : 6.5;
+      this.controls.zoomSpeed = width < 768 ? 1.15 : 0.85;
+    }
     this.renderer.setSize(width, height);
     this._lastLabelCamPos.set(999, 999, 999);
   }

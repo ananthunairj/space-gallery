@@ -14,11 +14,13 @@ import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-imag
       <section class="gallery-section">
         <div class="gallery-header">
           <div>
-            <div class="eyebrow">
-              <span class="pulse"></span>
-              LIVE ORBITAL &amp; DEEP SPACE FEED
+            <div class="eyebrow-row">
+              <div class="eyebrow">
+                <span class="pulse"></span>
+                <span>LIVE DEEP SPACE FEED</span>
+              </div>
               @if (lastUpdated()) {
-                <span class="updated-at">· Updated {{ lastUpdated() }}</span>
+                <span class="updated-chip">Updated {{ lastUpdated() }}</span>
               }
             </div>
             <h1>Cosmic Feed</h1>
@@ -135,18 +137,40 @@ import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-imag
         padding: 2rem 2rem 4rem;
       }
 
+      .eyebrow-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.45rem 0.65rem;
+      }
+
       .eyebrow {
         display: inline-flex;
         align-items: center;
-        gap: 0.5rem;
-        padding: 0.34rem 0.8rem;
+        gap: 0.45rem;
+        padding: 0.34rem 0.75rem;
         border-radius: 6px;
         background: rgba(16, 185, 129, 0.1);
         border: 1px solid rgba(16, 185, 129, 0.28);
         color: #6ee7b7;
-        font-size: 0.7rem;
+        font-size: 0.68rem;
         font-weight: 600;
-        letter-spacing: 0.12em;
+        letter-spacing: 0.1em;
+        white-space: nowrap;
+      }
+
+      .updated-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.3rem 0.65rem;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: #a1a1aa;
+        font-size: 0.7rem;
+        font-weight: 500;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
       }
 
       .pulse {
@@ -495,6 +519,17 @@ import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-imag
       @media (max-width: 640px) {
         .cosmos-page {
           padding: 1.25rem 1rem 3rem;
+        }
+
+        .eyebrow {
+          font-size: 0.64rem;
+          letter-spacing: 0.07em;
+          padding: 0.28rem 0.62rem;
+        }
+
+        .updated-chip {
+          font-size: 0.66rem;
+          padding: 0.25rem 0.55rem;
         }
 
         .header-tools {
