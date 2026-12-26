@@ -1136,15 +1136,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       return tex;
     };
 
-    const dayPath = isMobile
-      ? 'assets/textures/earth_day_2048.jpg'
-      : 'assets/textures/earth_day_4096.jpg';
-    const nightPath = isMobile
-      ? 'assets/textures/earth_night_2048.jpg'
-      : 'assets/textures/earth_night_4096.jpg';
-
-    const dayMap = loadTex(dayPath, true);
-    const nightMap = loadTex(nightPath, true);
+    const dayMap = loadTex('assets/textures/earth_day_4096.jpg', true);
+    const nightMap = loadTex('assets/textures/earth_night_4096.jpg', true);
     const specularPlaceholder = makeSolidTex(0, 0, 0);
     const normalPlaceholder = makeSolidTex(128, 128, 255);
 
