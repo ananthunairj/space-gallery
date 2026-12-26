@@ -38,15 +38,17 @@ interface LiveOrbitalReadout {
           <span class="strip-code">{{ selectedVehicle().designationCode }}</span>
         </div>
 
-        <nav class="vehicle-tabs" role="tablist" aria-label="ISRO vehicles">
+        <nav class="vehicle-tabs" role="tablist" aria-label="ISRO vehicles and satellites">
           @for (v of vehicles; track v.id) {
             <button
               type="button"
               class="vehicle-tab"
               [class.active]="selectedVehicle().id === v.id"
+              [class.is-satellite]="v.category === 'ISRO Satellite'"
               (click)="selectVehicle(v)"
             >
-              {{ v.name }}
+              <span class="tab-dot" aria-hidden="true"></span>
+              <span>{{ v.name }}</span>
             </button>
           }
         </nav>
@@ -279,31 +281,56 @@ interface LiveOrbitalReadout {
       .vehicle-tabs {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.3rem;
+        gap: 0.45rem;
       }
 
       .vehicle-tab {
-        padding: 0.38rem 0.85rem;
-        border-radius: 4px;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        background: transparent;
-        color: #8b92a1;
-        font: inherit;
-        font-size: 0.78rem;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.44rem 0.92rem;
+        border-radius: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        background: rgba(255, 255, 255, 0.06);
+        color: #e4e4e7;
+        font-family: 'Orbitron', 'Inter', sans-serif;
+        font-size: 0.74rem;
         font-weight: 600;
+        letter-spacing: 0.04em;
         cursor: pointer;
         transition: all 0.16s ease;
       }
 
+      .tab-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #f59e0b;
+        box-shadow: 0 0 8px rgba(245, 158, 11, 0.65);
+        flex-shrink: 0;
+      }
+
+      .vehicle-tab.is-satellite .tab-dot {
+        background: #38bdf8;
+        box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+      }
+
       .vehicle-tab:hover {
-        color: #f4f4f5;
-        border-color: rgba(255, 255, 255, 0.25);
+        color: #ffffff;
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.42);
       }
 
       .vehicle-tab.active {
         background: #f4f4f5;
         border-color: #f4f4f5;
         color: #090b0f;
+        box-shadow: 0 0 18px rgba(244, 244, 245, 0.22);
+      }
+
+      .vehicle-tab.active .tab-dot {
+        background: #090b0f;
+        box-shadow: none;
       }
 
       .hangar-layout {

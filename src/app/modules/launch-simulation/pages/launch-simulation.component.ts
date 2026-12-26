@@ -59,19 +59,6 @@ import {
               }
             </span>
           </div>
-
-          <button
-            type="button"
-            class="run-btn"
-            [disabled]="running() || !selectedVehicle()"
-            (click)="startSimulation()"
-          >
-            @if (running()) {
-              Simulating ({{ packetCount() }} pts)...
-            } @else {
-              Run Launch Stimulation
-            }
-          </button>
         </div>
       </header>
 
@@ -84,7 +71,7 @@ import {
         </div>
       }
 
-      <!-- Vehicle Selector -->
+      <!-- Vehicle Cards with Inline Simulation Workspace -->
       <section class="vehicle-section" aria-label="Launch vehicle selection">
         <div class="section-title-row">
           <h2>Select Launch Vehicle</h2>
@@ -93,98 +80,127 @@ import {
 
         <div class="vehicle-grid">
           @for (vehicle of vehicles(); track vehicle.id) {
-            <button
-              type="button"
-              class="vehicle-card"
+            <article
+              class="vehicle-panel"
               [class.selected]="selectedVehicleId() === vehicle.id"
-              [disabled]="running()"
-              (click)="selectVehicle(vehicle.id)"
+              [class.disabled]="running() && selectedVehicleId() !== vehicle.id"
             >
-              <div class="vehicle-top">
-                <span class="agency-badge">{{ vehicle.agency }}</span>
-                <span class="orbit-badge">{{ vehicle.targetOrbit }}</span>
+              <div class="vehicle-panel-head">
+                <button
+                  type="button"
+                  class="vehicle-select-btn"
+                  [disabled]="running()"
+                  (click)="selectVehicle(vehicle.id)"
+                >
+                  <div class="vehicle-top">
+                    <span class="agency-badge">{{ vehicle.agency }}</span>
+                    <span class="orbit-badge">{{ vehicle.targetOrbit }}</span>
+                  </div>
+                  <div class="vehicle-name">{{ vehicle.name }}</div>
+                </button>
+
+                @if (selectedVehicleId() === vehicle.id) {
+                  <button
+                    type="button"
+                    class="run-btn"
+                    [disabled]="running()"
+                    (click)="startSimulation()"
+                  >
+                    @if (running()) {
+                      Simulating ({{ packetCount() }} pts)...
+                    } @else {
+                      Run Launch Stimulation
+                    }
+                  </button>
+                }
               </div>
-              <div class="vehicle-name">{{ vehicle.name }}</div>
-            </button>
+
+              @if (
+                selectedVehicleId() === vehicle.id &&
+                hasRun() &&
+                !errorMessage() &&
+                (running() || telemetry().length > 0)
+              ) {
+                <div class="vehicle-results">
+                  <!-- KPI Summary inside this vehicle -->
+                  <section class="kpi-strip" aria-label="Orbital prediction summary">
+                    <div class="kpi-card">
+                      <label>Time to Orbit / Burn</label>
+                      <strong>{{ formattedTotalTime() }}</strong>
+                      <span>{{ totalTimeSeconds() }} s simulated</span>
+                    </div>
+                    <div class="kpi-card">
+                      <label>Final / Peak Velocity</label>
+                      <strong>{{ peakVelocityKmS() | number: '1.2-2' }} km/s</strong>
+                      <span>{{ peakVelocity() | number: '1.0-0' }} m/s</span>
+                    </div>
+                    <div class="kpi-card">
+                      <label>Peak Altitude</label>
+                      <strong>{{ peakAltitude() | number: '1.0-0' }} m</strong>
+                      <span>Vertical apogee</span>
+                    </div>
+                    <div class="kpi-card">
+                      <label>Final Pitch Angle</label>
+                      <strong>{{ finalAngle() | number: '1.1-1' }}°</strong>
+                      <span>{{ packetCount() }} telemetry packets</span>
+                    </div>
+                  </section>
+
+                  <!-- Telemetry Charts inside this vehicle -->
+                  <section class="charts-grid" aria-label="Launch telemetry charts">
+                    <app-telemetry-chart
+                      title="Velocity vs Time"
+                      subtitle="Ascent velocity profile (km/s)"
+                      xLabel="Time"
+                      yLabel="Velocity"
+                      xUnit="s"
+                      yUnit="km/s"
+                      accentColor="#10b981"
+                      [data]="velocitySeries()"
+                      [stageMarkers]="stageMarkers()"
+                    />
+
+                    <app-telemetry-chart
+                      title="Pitch Angle vs Time"
+                      subtitle="Gravity turn pitch program (90° vertical → orbital)"
+                      xLabel="Time"
+                      yLabel="Angle"
+                      xUnit="s"
+                      yUnit="°"
+                      accentColor="#f59e0b"
+                      [data]="angleSeries()"
+                      [stageMarkers]="stageMarkers()"
+                    />
+
+                    <app-telemetry-chart
+                      title="Altitude vs Time"
+                      subtitle="Vertical ascent above launch pad"
+                      xLabel="Time"
+                      yLabel="Altitude"
+                      xUnit="s"
+                      yUnit="m"
+                      accentColor="#38bdf8"
+                      [data]="altitudeSeries()"
+                      [stageMarkers]="stageMarkers()"
+                    />
+
+                    <app-telemetry-chart
+                      title="Flight Trajectory (Altitude vs Downrange)"
+                      subtitle="2D Earth-to-orbit flight path"
+                      xLabel="Downrange"
+                      yLabel="Altitude"
+                      xUnit="m"
+                      yUnit="m"
+                      accentColor="#a855f7"
+                      [data]="trajectorySeries()"
+                    />
+                  </section>
+                </div>
+              }
+            </article>
           }
         </div>
       </section>
-
-      @if (hasRun() && !errorMessage() && (running() || telemetry().length > 0)) {
-        <!-- KPI Summary -->
-        <section class="kpi-strip" aria-label="Orbital prediction summary">
-          <div class="kpi-card">
-            <label>Time to Orbit / Burn</label>
-            <strong>{{ formattedTotalTime() }}</strong>
-            <span>{{ totalTimeSeconds() }} s simulated</span>
-          </div>
-          <div class="kpi-card">
-            <label>Final / Peak Velocity</label>
-            <strong>{{ peakVelocityKmS() | number: '1.2-2' }} km/s</strong>
-            <span>{{ peakVelocity() | number: '1.0-0' }} m/s</span>
-          </div>
-          <div class="kpi-card">
-            <label>Peak Altitude</label>
-            <strong>{{ peakAltitude() | number: '1.0-0' }} m</strong>
-            <span>Vertical apogee</span>
-          </div>
-          <div class="kpi-card">
-            <label>Final Pitch Angle</label>
-            <strong>{{ finalAngle() | number: '1.1-1' }}°</strong>
-            <span>{{ packetCount() }} telemetry packets</span>
-          </div>
-        </section>
-
-        <!-- Telemetry Charts -->
-        <section class="charts-grid" aria-label="Launch telemetry charts">
-          <app-telemetry-chart
-            title="Velocity vs Time"
-            subtitle="Ascent velocity profile (km/s)"
-            xLabel="Time"
-            yLabel="Velocity"
-            xUnit="s"
-            yUnit="km/s"
-            accentColor="#10b981"
-            [data]="velocitySeries()"
-            [stageMarkers]="stageMarkers()"
-          />
-
-          <app-telemetry-chart
-            title="Pitch Angle vs Time"
-            subtitle="Gravity turn pitch program (90° vertical → orbital)"
-            xLabel="Time"
-            yLabel="Angle"
-            xUnit="s"
-            yUnit="°"
-            accentColor="#f59e0b"
-            [data]="angleSeries()"
-            [stageMarkers]="stageMarkers()"
-          />
-
-          <app-telemetry-chart
-            title="Altitude vs Time"
-            subtitle="Vertical ascent above launch pad"
-            xLabel="Time"
-            yLabel="Altitude"
-            xUnit="s"
-            yUnit="m"
-            accentColor="#38bdf8"
-            [data]="altitudeSeries()"
-            [stageMarkers]="stageMarkers()"
-          />
-
-          <app-telemetry-chart
-            title="Flight Trajectory (Altitude vs Downrange)"
-            subtitle="2D Earth-to-orbit flight path"
-            xLabel="Downrange"
-            yLabel="Altitude"
-            xUnit="m"
-            yUnit="m"
-            accentColor="#a855f7"
-            [data]="trajectorySeries()"
-          />
-        </section>
-      }
     </main>
   `,
   styles: [
@@ -403,37 +419,68 @@ import {
 
       .vehicle-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
         gap: 0.85rem;
       }
 
-      .vehicle-card {
-        text-align: left;
+      .vehicle-panel {
         background: #0d0f14;
         border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 12px;
-        padding: 0.95rem 1rem;
+        border-radius: 14px;
+        transition: border-color 0.16s ease, background 0.16s ease;
+        overflow: hidden;
+      }
+
+      .vehicle-panel:hover:not(.disabled) {
+        border-color: rgba(255, 255, 255, 0.24);
+        background: #131722;
+      }
+
+      .vehicle-panel.selected {
+        grid-column: 1 / -1;
+        border-color: rgba(16, 185, 129, 0.55);
+        background: linear-gradient(180deg, rgba(16, 185, 129, 0.08) 0%, #0b0d12 120px);
+        box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
+      }
+
+      .vehicle-panel.disabled {
+        opacity: 0.55;
+      }
+
+      .vehicle-panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.85rem;
+        padding: 0.95rem 1.05rem;
+        flex-wrap: wrap;
+      }
+
+      .vehicle-select-btn {
+        flex: 1;
+        min-width: 180px;
+        text-align: left;
+        background: transparent;
+        border: none;
+        padding: 0;
         color: #f4f4f5;
         cursor: pointer;
         display: flex;
         flex-direction: column;
         gap: 0.45rem;
-        transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
       }
 
-      .vehicle-card:hover:not(:disabled) {
-        border-color: rgba(255, 255, 255, 0.24);
-        background: #131722;
-      }
-
-      .vehicle-card.selected {
-        border-color: #10b981;
-        background: rgba(16, 185, 129, 0.08);
-      }
-
-      .vehicle-card:disabled {
-        opacity: 0.6;
+      .vehicle-select-btn:disabled {
         cursor: not-allowed;
+      }
+
+      .vehicle-results {
+        display: flex;
+        flex-direction: column;
+        gap: 1.1rem;
+        padding: 0 1.05rem 1.15rem;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        padding-top: 1rem;
       }
 
       .vehicle-top {
@@ -588,6 +635,18 @@ import {
         .vehicle-grid {
           grid-template-columns: repeat(2, minmax(0, 1fr));
           gap: 0.65rem;
+        }
+
+        .vehicle-panel-head {
+          padding: 0.85rem;
+        }
+
+        .vehicle-select-btn {
+          min-width: 0;
+        }
+
+        .vehicle-results {
+          padding: 0.85rem;
         }
 
         .kpi-strip {

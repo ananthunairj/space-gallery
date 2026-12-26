@@ -1,19 +1,44 @@
 import { Component } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import { ConstellationWaveComponent } from '../constellation-wave/constellation-wave.component';
+import { MobileNavService } from '../../../core/services/mobile-nav.service';
 
 @Component({
   selector: 'app-side-nav',
   standalone: true,
   imports: [RouterLink, RouterLinkActive, ConstellationWaveComponent],
   template: `
-    <aside class="left-pane" aria-label="Primary navigation">
+    @if (mobileNav.isOpen()) {
+      <div
+        class="nav-backdrop"
+        aria-hidden="true"
+        (click)="mobileNav.close()"
+      ></div>
+    }
+
+    <aside
+      class="left-pane"
+      [class.mobile-open]="mobileNav.isOpen()"
+      aria-label="Primary navigation"
+    >
       <app-constellation-wave zone="sidebar" />
+      <div class="mobile-drawer-head">
+        <span>NAVIGATION</span>
+        <button
+          type="button"
+          class="drawer-close"
+          aria-label="Close navigation menu"
+          (click)="mobileNav.close()"
+        >
+          ✕
+        </button>
+      </div>
       <nav class="side-nav">
         <a
           routerLink="/"
           routerLinkActive="active"
           [routerLinkActiveOptions]="{ exact: true }"
+          (click)="mobileNav.close()"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <circle cx="12" cy="12" r="9" />
@@ -23,7 +48,7 @@ import { ConstellationWaveComponent } from '../constellation-wave/constellation-
           <span>3D Globe</span>
         </a>
 
-        <a routerLink="/isro-hangar" routerLinkActive="active">
+        <a routerLink="/isro-hangar" routerLinkActive="active" (click)="mobileNav.close()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M12 2c3.5 2.5 5 6.5 5 11l-5 3-5-3c0-4.5 1.5-8.5 5-11z" />
             <path d="M7 13l-3 3.5V19l3-1M17 13l3 3.5V19l-3-1" />
@@ -32,7 +57,7 @@ import { ConstellationWaveComponent } from '../constellation-wave/constellation-
           <span>ISRO 3D Hangar</span>
         </a>
 
-        <a routerLink="/cosmos" routerLinkActive="active">
+        <a routerLink="/cosmos" routerLinkActive="active" (click)="mobileNav.close()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
             <circle cx="18.5" cy="17.5" r="1.5" />
@@ -41,7 +66,7 @@ import { ConstellationWaveComponent } from '../constellation-wave/constellation-
           <span>Cosmic Feed</span>
         </a>
 
-        <a routerLink="/epic-image" routerLinkActive="active">
+        <a routerLink="/epic-image" routerLinkActive="active" (click)="mobileNav.close()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <rect x="3" y="4" width="18" height="16" rx="3" />
             <circle cx="9" cy="10" r="2" />
@@ -50,7 +75,7 @@ import { ConstellationWaveComponent } from '../constellation-wave/constellation-
           <span>Earth Observatory</span>
         </a>
 
-        <a routerLink="/launch-stimulation" routerLinkActive="active">
+        <a routerLink="/launch-stimulation" routerLinkActive="active" (click)="mobileNav.close()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M3 19c4-7 9-12 17-15" />
             <path d="M15 4h5v5" />
@@ -114,47 +139,85 @@ import { ConstellationWaveComponent } from '../constellation-wave/constellation-
         font-weight: 600;
       }
 
+      .nav-backdrop {
+        display: none;
+      }
+
+      .mobile-drawer-head {
+        display: none;
+      }
+
       @media (max-width: 820px) {
-        .left-pane {
-          width: 100%;
-          height: auto;
-          padding: 0.5rem 0.65rem;
-          border-right: none;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-          overflow-x: auto;
-          overflow-y: hidden;
-          -webkit-overflow-scrolling: touch;
-          scrollbar-width: none;
+        .nav-backdrop {
+          display: block;
+          position: fixed;
+          inset: 0;
+          z-index: 48;
+          background: rgba(5, 6, 9, 0.72);
+          backdrop-filter: blur(4px);
         }
 
-        .left-pane::-webkit-scrollbar {
-          display: none;
+        .left-pane {
+          position: fixed;
+          top: 0;
+          left: 0;
+          bottom: 0;
+          z-index: 50;
+          width: min(270px, 82vw);
+          height: 100dvh;
+          padding: 1rem 0.9rem;
+          border-right: 1px solid rgba(255, 255, 255, 0.12);
+          border-bottom: none;
+          background: #090b0f;
+          transform: translateX(-105%);
+          transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+          box-shadow: 16px 0 40px rgba(0, 0, 0, 0.7);
+          overflow-y: auto;
+        }
+
+        .left-pane.mobile-open {
+          transform: translateX(0);
+        }
+
+        .mobile-drawer-head {
+          position: relative;
+          z-index: 2;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 0.2rem 0.35rem 0.85rem;
+          margin-bottom: 0.65rem;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+          font-size: 0.72rem;
+          font-weight: 700;
+          letter-spacing: 0.14em;
+          color: #8b92a1;
+        }
+
+        .drawer-close {
+          width: 30px;
+          height: 30px;
+          border-radius: 8px;
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          background: rgba(255, 255, 255, 0.05);
+          color: #f4f4f5;
+          cursor: pointer;
         }
 
         .side-nav {
           position: static;
-          flex-direction: row;
-          justify-content: flex-start;
-          flex-wrap: nowrap;
+          flex-direction: column;
           gap: 0.4rem;
-          width: max-content;
-          min-width: 100%;
         }
 
         .side-nav a {
-          padding: 0.46rem 0.78rem;
-          font-size: 0.8rem;
-          gap: 0.45rem;
-          white-space: nowrap;
-          flex-shrink: 0;
-        }
-
-        .side-nav a svg {
-          width: 16px;
-          height: 16px;
+          padding: 0.78rem 0.95rem;
+          font-size: 0.92rem;
         }
       }
     `,
   ],
 })
-export class SideNavComponent {}
+export class SideNavComponent {
+  constructor(readonly mobileNav: MobileNavService) {}
+}
