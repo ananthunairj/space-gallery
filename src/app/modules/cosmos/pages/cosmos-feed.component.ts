@@ -1,6 +1,7 @@
-import { Component, computed, Inject, OnInit, PLATFORM_ID, signal } from '@angular/core';
+import { Component, computed, Inject, OnDestroy, OnInit, PLATFORM_ID, signal } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { interval, Subscription } from 'rxjs';
 import { SpaceGalleryService } from '../../../core/services/space-gallery.service';
 import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-image.model';
 
@@ -15,22 +16,37 @@ import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-imag
           <div>
             <div class="eyebrow">
               <span class="pulse"></span>
-              LIVE ORBITAL &amp; DEEP SPACE ARCHIVE
+              LIVE ORBITAL &amp; DEEP SPACE FEED
+              @if (lastUpdated()) {
+                <span class="updated-at">· Updated {{ lastUpdated() }}</span>
+              }
             </div>
             <h1>Cosmic Feed</h1>
-            <p>Filtered views of Earth, nebulae, planetary systems, and deep space.</p>
+            <p>Latest captures from NASA APOD, EPIC Earth orbit, and deep-space observatories.</p>
           </div>
 
-          <form class="search-box" (ngSubmit)="onSearch()">
-            <input
-              type="search"
-              name="searchQuery"
-              [(ngModel)]="searchQuery"
-              placeholder="Search galaxies, Mars, aurora..."
-              aria-label="Search space images"
-            />
-            <button type="submit">Search</button>
-          </form>
+          <div class="header-tools">
+            <form class="search-box" (ngSubmit)="onSearch()">
+              <input
+                type="search"
+                name="searchQuery"
+                [(ngModel)]="searchQuery"
+                placeholder="Search galaxies, Mars, aurora..."
+                aria-label="Search space images"
+              />
+              <button type="submit">Search</button>
+            </form>
+
+            <button
+              type="button"
+              class="refresh-btn"
+              [disabled]="loading() || refreshing()"
+              (click)="refreshFeed()"
+            >
+              <span class="refresh-icon" [class.spinning]="refreshing()" aria-hidden="true">↻</span>
+              {{ refreshing() ? 'Refreshing...' : 'Refresh' }}
+            </button>
+          </div>
         </div>
 
         <div class="filter-pills" role="tablist" aria-label="Image categories">
@@ -189,6 +205,60 @@ import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-imag
         font-size: 0.84rem;
         font-weight: 600;
         cursor: pointer;
+      }
+
+      .header-tools {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        flex-wrap: wrap;
+      }
+
+      .refresh-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.56rem 0.95rem;
+        border-radius: 10px;
+        background: #0d0f14;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #f4f4f5;
+        font: inherit;
+        font-size: 0.84rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: border-color 0.18s ease, background 0.18s ease;
+      }
+
+      .refresh-btn:hover:not(:disabled) {
+        border-color: rgba(16, 185, 129, 0.5);
+        background: rgba(16, 185, 129, 0.1);
+      }
+
+      .refresh-btn:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .refresh-icon {
+        display: inline-block;
+        font-size: 0.95rem;
+        line-height: 1;
+      }
+
+      .refresh-icon.spinning {
+        animation: spinIcon 0.9s linear infinite;
+      }
+
+      @keyframes spinIcon {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .updated-at {
+        color: #a7f3d0;
+        font-weight: 500;
       }
 
       .filter-pills {
@@ -427,8 +497,18 @@ import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-imag
           padding: 1.25rem 1rem 3rem;
         }
 
-        .search-box {
+        .header-tools {
           width: 100%;
+        }
+
+        .search-box {
+          flex: 1;
+          width: 100%;
+        }
+
+        .refresh-btn {
+          width: 100%;
+          justify-content: center;
         }
 
         .search-box input {
@@ -457,7 +537,7 @@ import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-imag
     `,
   ],
 })
-export class CosmosFeedComponent implements OnInit {
+export class CosmosFeedComponent implements OnInit, OnDestroy {
   readonly categories: Array<{ id: SpaceCategory; label: string }> = [
     { id: 'all', label: 'All Regions' },
     { id: 'earth', label: 'Earth' },
@@ -469,10 +549,14 @@ export class CosmosFeedComponent implements OnInit {
   readonly items = signal<SpaceGalleryItem[]>([]);
   readonly activeCategory = signal<SpaceCategory>('all');
   readonly loading = signal<boolean>(true);
+  readonly refreshing = signal<boolean>(false);
+  readonly lastUpdated = signal<string>('');
   readonly errorMessage = signal<string>('');
   readonly selectedItem = signal<SpaceGalleryItem | null>(null);
 
   searchQuery = '';
+  private autoRefreshSub?: Subscription;
+  private feedSub?: Subscription;
 
   readonly filteredItems = computed(() => {
     const category = this.activeCategory();
@@ -488,29 +572,54 @@ export class CosmosFeedComponent implements OnInit {
   ngOnInit(): void {
     if (isPlatformBrowser(this._platformId)) {
       this.loadInitialFeed();
+      this.autoRefreshSub = interval(5 * 60 * 1000).subscribe(() => {
+        if (!document.hidden && !this.searchQuery.trim()) {
+          this.refreshFeed();
+        }
+      });
     } else {
       this.loading.set(false);
     }
   }
 
+  ngOnDestroy(): void {
+    this.autoRefreshSub?.unsubscribe();
+    this.feedSub?.unsubscribe();
+  }
+
   loadInitialFeed(forceRefresh = false): void {
-    this.loading.set(true);
+    this.feedSub?.unsubscribe();
+    if (forceRefresh && this.items().length > 0) {
+      this.refreshing.set(true);
+    } else {
+      this.loading.set(true);
+    }
     this.errorMessage.set('');
-    this._galleryService.getGalleryFeed(forceRefresh).subscribe({
+    this.feedSub = this._galleryService.getGalleryFeed(forceRefresh).subscribe({
       next: (items) => {
         this.items.set(items);
         if (items.length > 0) {
           this.loading.set(false);
+          this.lastUpdated.set(
+            new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          );
         }
       },
       error: () => {
         this.errorMessage.set('Unable to reach the space imagery API right now.');
         this.loading.set(false);
+        this.refreshing.set(false);
       },
       complete: () => {
         this.loading.set(false);
+        this.refreshing.set(false);
       },
     });
+  }
+
+  refreshFeed(): void {
+    this.searchQuery = '';
+    this.loadInitialFeed(true);
   }
 
   selectCategory(category: SpaceCategory): void {

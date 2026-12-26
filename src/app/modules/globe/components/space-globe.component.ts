@@ -57,6 +57,7 @@ interface HoveredSatelliteInfo {
   latLon: string;
   x: number;
   y: number;
+  pinned?: boolean;
 }
 
 interface GlobeLocationInfo {
@@ -172,6 +173,7 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
       @if (hoveredSat(); as sat) {
         <div
           class="sat-tooltip"
+          [class.sat-pinned]="sat.pinned"
           [style.left.px]="sat.x"
           [style.top.px]="sat.y"
           role="status"
@@ -180,7 +182,19 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
             <span class="agency-tag" [class.isro-tag]="sat.agency === 'ISRO'">
               {{ sat.agency }} · {{ sat.orbitType }}
             </span>
-            <span class="norad-id">NORAD #{{ sat.noradId }}</span>
+            <div class="tooltip-head-right">
+              <span class="norad-id">NORAD #{{ sat.noradId }}</span>
+              @if (sat.pinned) {
+                <button
+                  type="button"
+                  class="sat-close"
+                  aria-label="Close satellite info"
+                  (click)="clearPinnedSatellite()"
+                >
+                  ✕
+                </button>
+              }
+            </div>
           </div>
           <div class="tooltip-name">{{ sat.name }}</div>
           <div class="tooltip-mission">{{ sat.mission }}</div>
@@ -450,6 +464,29 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         transform: translate(14px, -50%);
       }
 
+      .sat-tooltip.sat-pinned {
+        pointer-events: auto;
+      }
+
+      .tooltip-head-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+      }
+
+      .sat-close {
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: transparent;
+        color: #a1a1aa;
+        border-radius: 6px;
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        cursor: pointer;
+        font-size: 0.68rem;
+        line-height: 1;
+      }
+
       .tooltip-header {
         display: flex;
         justify-content: space-between;
@@ -660,10 +697,14 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         }
 
         .sat-tooltip {
-          max-width: calc(100vw - 1.5rem);
-          min-width: 195px;
-          padding: 0.65rem 0.75rem;
-          transform: translate(-50%, -115%);
+          left: 0.65rem !important;
+          right: 0.65rem !important;
+          bottom: 3.1rem !important;
+          top: auto !important;
+          max-width: none;
+          min-width: 0;
+          padding: 0.75rem 0.9rem;
+          transform: none;
         }
       }
     `,
@@ -708,6 +749,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   private satNodes: SatelliteSceneNode[] = [];
   private visibleHitMeshes: THREE.Mesh[] = [];
   private hoveredNode: SatelliteSceneNode | null = null;
+  private pinnedSatNode: SatelliteSceneNode | null = null;
   private pinnedLocation: GlobeLocationInfo | null = null;
   private lastHoverLocKey = '';
 
@@ -852,7 +894,20 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.pinnedLocation = null;
     this.locationInfo.set(null);
     if (this.controls) {
-      this.controls.autoRotate = this.autoRotate;
+      this.controls.autoRotate = this.autoRotate && !this.pinnedSatNode;
+    }
+  }
+
+  clearPinnedSatellite(): void {
+    if (this.pinnedSatNode) {
+      this.pinnedSatNode.group.scale.setScalar(1);
+      this.pinnedSatNode.orbitMaterial.opacity = 0.14;
+      this.pinnedSatNode = null;
+    }
+    this.hoveredNode = null;
+    this.hoveredSat.set(null);
+    if (this.controls) {
+      this.controls.autoRotate = this.autoRotate && !this.pinnedLocation;
     }
   }
 
@@ -1128,15 +1183,32 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     };
 
     this.onPointerUpRef = (e: PointerEvent) => {
+      const maxTapMove = e.pointerType === 'touch' ? 14 : 8;
       const moved = Math.hypot(e.clientX - this.pointerDownPx.x, e.clientY - this.pointerDownPx.y);
-      if (moved > 8 || !this.camera || !this.earthMesh) return;
+      if (moved > maxTapMove || !this.camera || !this.earthMesh) return;
       if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
 
       const rect = el.getBoundingClientRect();
+      this.pointerPx = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+      const satHits = this.raycaster.intersectObjects(this.visibleHitMeshes, false);
+      if (satHits.length > 0) {
+        const hitObj = satHits[0].object as THREE.Mesh;
+        const matched = this.satNodes.find((n) => n.hitMesh === hitObj) ?? null;
+        if (matched) {
+          this._ngZone.run(() => this.pinSatelliteNode(matched));
+          return;
+        }
+      }
+
+      if (this.pinnedSatNode) {
+        this._ngZone.run(() => this.clearPinnedSatellite());
+      }
+
       const hits = this.raycaster.intersectObject(this.earthMesh, false);
       if (hits.length === 0) return;
 
@@ -1149,7 +1221,9 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       this.isPointerInside = false;
       this.pointerDirty = false;
       this.lastHoverLocKey = '';
-      this.clearHover();
+      if (!this.pinnedSatNode) {
+        this.clearHover();
+      }
       if (!this.pinnedLocation && this.locationInfo() !== null) {
         this._ngZone.run(() => this.locationInfo.set(null));
       }
@@ -1226,8 +1300,40 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     }
   }
 
+  private pinSatelliteNode(matched: SatelliteSceneNode): void {
+    if (this.pinnedSatNode && this.pinnedSatNode !== matched) {
+      this.pinnedSatNode.group.scale.setScalar(1);
+      this.pinnedSatNode.orbitMaterial.opacity = 0.14;
+    }
+    this.pinnedLocation = null;
+    this.locationInfo.set(null);
+
+    this.pinnedSatNode = matched;
+    this.hoveredNode = matched;
+    matched.group.scale.setScalar(1.6);
+    matched.orbitMaterial.opacity = 0.92;
+    if (this.controls) this.controls.autoRotate = false;
+
+    const { entry, altKm, velocityKmS, latDeg, lonDeg } = matched.state;
+    const containerWidth = this.containerRef.nativeElement.clientWidth || 900;
+
+    this.hoveredSat.set({
+      name: entry.name,
+      agency: entry.agency,
+      mission: entry.mission,
+      orbitType: entry.orbitType,
+      noradId: entry.noradId,
+      altKm: Math.round(altKm).toLocaleString(),
+      velocityKmS: velocityKmS.toFixed(2),
+      latLon: formatLatLon(latDeg, lonDeg, 1),
+      x: Math.min(this.pointerPx.x, Math.max(40, containerWidth - 275)),
+      y: Math.max(90, this.pointerPx.y),
+      pinned: true,
+    });
+  }
+
   private updateHoverRaycast(): void {
-    if (!this.isPointerInside || !this.camera) return;
+    if (!this.isPointerInside || !this.camera || this.pinnedSatNode) return;
 
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const satHits = this.raycaster.intersectObjects(this.visibleHitMeshes, false);
@@ -1283,6 +1389,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   private clearHover(): void {
+    if (this.pinnedSatNode) return;
     if (this.hoveredNode) {
       this.hoveredNode.group.scale.setScalar(1);
       this.hoveredNode.orbitMaterial.opacity = 0.14;

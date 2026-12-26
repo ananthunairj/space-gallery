@@ -4,7 +4,7 @@ const BUS_GEO = new THREE.BoxGeometry(0.02, 0.02, 0.028);
 const FOIL_GEO = new THREE.BoxGeometry(0.022, 0.014, 0.016);
 const WING_GEO = new THREE.BoxGeometry(0.06, 0.003, 0.02);
 const BEACON_GEO = new THREE.SphereGeometry(0.019, 12, 12);
-const HIT_GEO = new THREE.SphereGeometry(0.088, 12, 12);
+const HIT_GEO = new THREE.SphereGeometry(0.135, 12, 12);
 
 const BUS_MAT = new THREE.MeshStandardMaterial({
   color: 0xe4e4e7,

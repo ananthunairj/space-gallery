@@ -37,8 +37,8 @@ export class EpicApiService {
     );
   }
 
-  getLatestEarthImages(): Observable<SpaceGalleryItem[]> {
-    if (this.latestCache$) {
+  getLatestEarthImages(forceRefresh = false): Observable<SpaceGalleryItem[]> {
+    if (this.latestCache$ && !forceRefresh) {
       return this.latestCache$;
     }
 
