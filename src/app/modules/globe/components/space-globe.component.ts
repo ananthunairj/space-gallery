@@ -37,6 +37,7 @@ import {
   EARTH_DAY_NIGHT_VERTEX_SHADER,
 } from './earth-shaders';
 import { createSatelliteMesh } from './satellite-mesh.helper';
+import { EarthTileOverlay } from './earth-tiles.helper';
 
 interface SatelliteSceneNode {
   state: SatelliteLiveState;
@@ -77,7 +78,48 @@ interface CountryLabelMarker {
   name: string;
   x: number;
   y: number;
+  isCity?: boolean;
 }
+
+interface CityLandmark {
+  name: string;
+  unitX: number;
+  unitY: number;
+  unitZ: number;
+}
+
+const CITY_LANDMARKS: CityLandmark[] = (
+  [
+    ['New Delhi', 28.61, 77.21],
+    ['Mumbai', 19.08, 72.88],
+    ['Bengaluru', 12.97, 77.59],
+    ['Sriharikota', 13.72, 80.23],
+    ['Thiruvananthapuram', 8.52, 76.94],
+    ['Chennai', 13.08, 80.27],
+    ['Kolkata', 22.57, 88.36],
+    ['Tokyo', 35.68, 139.77],
+    ['Singapore', 1.35, 103.82],
+    ['Beijing', 39.9, 116.4],
+    ['Dubai', 25.2, 55.27],
+    ['Cairo', 30.04, 31.24],
+    ['London', 51.51, -0.13],
+    ['Paris', 48.86, 2.35],
+    ['Berlin', 52.52, 13.4],
+    ['Moscow', 55.76, 37.62],
+    ['New York', 40.71, -74.01],
+    ['Cape Canaveral', 28.39, -80.6],
+    ['Houston', 29.76, -95.37],
+    ['Los Angeles', 34.05, -118.24],
+    ['Kourou', 5.16, -52.65],
+    ['Baikonur', 45.96, 63.31],
+    ['Rio de Janeiro', -22.91, -43.17],
+    ['Sydney', -33.87, 151.21],
+    ['Cape Town', -33.92, 18.42],
+  ] as const
+).map(([name, lat, lon]) => {
+  const pt = latLonToCartesian(lat, lon, 1);
+  return { name, unitX: pt.x, unitY: pt.y, unitZ: pt.z };
+});
 
 type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
 
@@ -190,9 +232,13 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         @for (label of visibleLabels(); track label.name) {
           <span
             class="country-label"
+            [class.city-label]="label.isCity"
             [style.left.px]="label.x"
             [style.top.px]="label.y"
           >
+            @if (label.isCity) {
+              <span class="city-pin"></span>
+            }
             {{ label.name }}
           </span>
         }
@@ -542,15 +588,33 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
       .country-label {
         position: absolute;
         transform: translate(-50%, -50%);
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
         padding: 0.12rem 0.38rem;
         border-radius: 4px;
-        background: rgba(6, 7, 9, 0.56);
-        color: rgba(244, 244, 245, 0.86);
+        background: rgba(6, 7, 9, 0.58);
+        color: rgba(244, 244, 245, 0.88);
         font-size: 0.66rem;
         font-weight: 500;
         letter-spacing: 0.04em;
         white-space: nowrap;
         text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+      }
+
+      .country-label.city-label {
+        background: rgba(8, 13, 22, 0.72);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #e0f2fe;
+        font-size: 0.63rem;
+      }
+
+      .city-pin {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: #38bdf8;
+        box-shadow: 0 0 6px #38bdf8;
       }
 
       .sat-tooltip {
@@ -860,6 +924,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   private earthShaderMat?: THREE.ShaderMaterial;
   private atmosphereMat?: THREE.ShaderMaterial;
   private cloudsMesh?: THREE.Mesh;
+  private tileOverlay?: EarthTileOverlay;
   private terminatorRing?: THREE.LineLoop;
   private subsolarBeacon?: THREE.Mesh;
   private starsPoints?: THREE.Points;
@@ -1042,7 +1107,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       this.countries.find((c) => c.name.toLowerCase().includes(query));
     if (!match) return;
 
-    const zoomDistance = match.areaScore > 250 ? 2.6 : 2.05;
+    const zoomDistance = match.areaScore > 250 ? 2.25 : 1.72;
     this.cameraFlyTarget = new THREE.Vector3(
       match.unitX * zoomDistance,
       match.unitY * zoomDistance,
@@ -1063,7 +1128,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   clearPinnedSatellite(): void {
     if (this.pinnedSatNode) {
       this.pinnedSatNode.group.scale.setScalar(1);
-      this.pinnedSatNode.orbitMaterial.opacity = 0.14;
+      this.pinnedSatNode.orbitMaterial.opacity = 0.22;
       this.pinnedSatNode = null;
     }
     this.hoveredNode = null;
@@ -1092,8 +1157,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
     const isMobile = width < 768;
     this.orbitSegments = isMobile ? 48 : 64;
-    this.renderer = new THREE.WebGLRenderer({ antialias: !isMobile, alpha: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 1.75));
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height);
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
@@ -1102,7 +1167,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
-    this.controls.minDistance = 1.48;
+    this.controls.minDistance = 1.43;
     this.controls.maxDistance = aspect < 1 ? 8.5 : 6.5;
     this.controls.zoomSpeed = isMobile ? 1.15 : 0.85;
     this.controls.rotateSpeed = 0.6;
@@ -1112,18 +1177,21 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     const sunNow = this._earthGeo.getSubsolarPoint(new Date());
     this._sunVec.set(sunNow.direction.x, sunNow.direction.y, sunNow.direction.z).normalize();
 
-    const ambientLight = new THREE.AmbientLight(0xd4d4d8, 0.55);
-    const satSunLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    const ambientLight = new THREE.AmbientLight(0xf1f5f9, 1.15);
+    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x38bdf8, 0.95);
+    const satSunLight = new THREE.DirectionalLight(0xffffff, 2.5);
     satSunLight.position.copy(this._sunVec).multiplyScalar(12);
-    this.scene.add(ambientLight, satSunLight);
+    this.scene.add(ambientLight, hemiLight, satSunLight);
 
-    const maxAniso = Math.min(isMobile ? 2 : 4, this.renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     const loader = new THREE.TextureLoader();
 
     const loadTex = (path: string, srgb = false, onReady?: (t: THREE.Texture) => void): THREE.Texture => {
       const tex = loader.load(path, (loaded) => onReady?.(loaded));
       if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = maxAniso;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
       this.texturesToDispose.push(tex);
       return tex;
     };
@@ -1153,13 +1221,16 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       fragmentShader: EARTH_DAY_NIGHT_FRAGMENT_SHADER,
     });
 
-    const earthSegs = isMobile ? 48 : 64;
-    const secondarySegs = isMobile ? 36 : 48;
+    const earthSegs = isMobile ? 72 : 96;
+    const secondarySegs = isMobile ? 48 : 64;
     this.earthMesh = new THREE.Mesh(
       new THREE.SphereGeometry(this.earthRadius, earthSegs, earthSegs),
       this.earthShaderMat
     );
     this.scene.add(this.earthMesh);
+
+    this.tileOverlay = new EarthTileOverlay(this.earthRadius, maxAniso);
+    this.scene.add(this.tileOverlay.group);
 
     this.atmosphereMat = new THREE.ShaderMaterial({
       uniforms: { uSunDirection: { value: this._sunVec.clone() } },
@@ -1257,14 +1328,18 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     const gmst = satellite.gstime(now);
 
     for (const state of states) {
-      const satGroup = createSatelliteMesh(state.entry.colorHex);
+      const satGroup = createSatelliteMesh(
+        state.entry.colorHex,
+        state.entry.noradId,
+        state.entry.orbitType
+      );
       const hitMesh = satGroup.getObjectByName('hitCollider') as THREE.Mesh;
 
       const orbitGeo = new THREE.BufferGeometry();
       const orbitMat = new THREE.LineBasicMaterial({
         color: state.entry.colorHex,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.22,
       });
       const orbitLine = new THREE.Line(orbitGeo, orbitMat);
 
@@ -1507,7 +1582,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   private pinSatelliteNode(matched: SatelliteSceneNode): void {
     if (this.pinnedSatNode && this.pinnedSatNode !== matched) {
       this.pinnedSatNode.group.scale.setScalar(1);
-      this.pinnedSatNode.orbitMaterial.opacity = 0.14;
+      this.pinnedSatNode.orbitMaterial.opacity = 0.22;
     }
     this.pinnedLocation = null;
     this.locationInfo.set(null);
@@ -1548,7 +1623,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       if (matched) {
         if (this.hoveredNode && this.hoveredNode !== matched) {
           this.hoveredNode.group.scale.setScalar(1);
-          this.hoveredNode.orbitMaterial.opacity = 0.14;
+          this.hoveredNode.orbitMaterial.opacity = 0.22;
         }
 
         this.hoveredNode = matched;
@@ -1596,7 +1671,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     if (this.pinnedSatNode) return;
     if (this.hoveredNode) {
       this.hoveredNode.group.scale.setScalar(1);
-      this.hoveredNode.orbitMaterial.opacity = 0.14;
+      this.hoveredNode.orbitMaterial.opacity = 0.22;
       this.hoveredNode = null;
     }
     if (this.controls) {
@@ -1621,39 +1696,40 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
     const zoomedIn = camDist < 2.7;
     const deepZoom = camDist < 2.05;
-    const maxLabels = deepZoom ? 32 : zoomedIn ? 26 : 18;
+    const maxLabels = deepZoom ? 38 : zoomedIn ? 28 : 18;
     const labelRadius = this.earthRadius * 1.006;
     const labels: CountryLabelMarker[] = [];
+
+    const tryPushLabel = (name: string, ux: number, uy: number, uz: number, isCity: boolean): void => {
+      if (labels.length >= maxLabels) return;
+      const dot = ux * this._camDir.x + uy * this._camDir.y + uz * this._camDir.z;
+      if (dot < 0.28) return;
+
+      this._labelVec.set(ux * labelRadius, uy * labelRadius, uz * labelRadius).project(this.camera!);
+      if (this._labelVec.z > 1) return;
+
+      const sx = (this._labelVec.x * 0.5 + 0.5) * width;
+      const sy = (-this._labelVec.y * 0.5 + 0.5) * height;
+      if (sx < 40 || sx > width - 40 || sy < 56 || sy > height - 40) return;
+
+      for (const existing of labels) {
+        if (Math.abs(existing.x - sx) < 76 && Math.abs(existing.y - sy) < 22) {
+          return;
+        }
+      }
+      labels.push({ name, x: sx, y: sy, isCity });
+    };
+
+    if (camDist < 2.45) {
+      for (const city of CITY_LANDMARKS) {
+        tryPushLabel(city.name, city.unitX, city.unitY, city.unitZ, true);
+      }
+    }
 
     for (const country of this.countries) {
       if (!zoomedIn && !country.isMajor) continue;
       if (zoomedIn && !deepZoom && country.areaScore < 18 && !country.isMajor) continue;
-
-      const dot =
-        country.unitX * this._camDir.x +
-        country.unitY * this._camDir.y +
-        country.unitZ * this._camDir.z;
-      if (dot < 0.28) continue;
-
-      this._labelVec
-        .set(country.unitX * labelRadius, country.unitY * labelRadius, country.unitZ * labelRadius)
-        .project(this.camera);
-      if (this._labelVec.z > 1) continue;
-
-      const sx = (this._labelVec.x * 0.5 + 0.5) * width;
-      const sy = (-this._labelVec.y * 0.5 + 0.5) * height;
-      if (sx < 40 || sx > width - 40 || sy < 56 || sy > height - 40) continue;
-
-      let overlaps = false;
-      for (const existing of labels) {
-        if (Math.abs(existing.x - sx) < 76 && Math.abs(existing.y - sy) < 22) {
-          overlaps = true;
-          break;
-        }
-      }
-      if (overlaps) continue;
-
-      labels.push({ name: country.displayName, x: sx, y: sy });
+      tryPushLabel(country.displayName, country.unitX, country.unitY, country.unitZ, false);
       if (labels.length >= maxLabels) break;
     }
 
@@ -1723,11 +1799,21 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       }
     }
 
+    const camDist = this.camera.position.length();
     if (this.cloudsMesh) {
       this.cloudsMesh.rotation.y += 0.00018;
+      const cloudMat = this.cloudsMesh.material as THREE.MeshLambertMaterial;
+      const cloudT = THREE.MathUtils.clamp((camDist - 1.55) / 0.85, 0, 1);
+      cloudMat.opacity = 0.07 + cloudT * 0.27;
     }
 
-    this.controls?.update();
+    if (this.controls) {
+      const zoomT = THREE.MathUtils.clamp((camDist - 1.43) / 1.8, 0, 1);
+      this.controls.rotateSpeed = 0.16 + zoomT * 0.44;
+      this.controls.update();
+    }
+
+    this.tileOverlay?.update(this.camera, this._sunVec, nowWall);
 
     if (this._lastLabelCamPos.distanceToSquared(this.camera.position) > 1e-6) {
       this._lastLabelCamPos.copy(this.camera.position);
@@ -1787,6 +1873,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     if (this.onPointerLeaveRef) el.removeEventListener('pointerleave', this.onPointerLeaveRef);
 
     this.controls?.dispose();
+    this.tileOverlay?.dispose();
     for (const tex of this.texturesToDispose) {
       tex.dispose();
     }

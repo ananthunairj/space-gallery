@@ -32,26 +32,85 @@ export const EARTH_DAY_NIGHT_FRAGMENT_SHADER = `
     float oceanMask = texture2D(uSpecularMap, vUv).r;
     vec3 nMap = texture2D(uNormalMap, vUv).xyz * 2.0 - 1.0;
 
-    float relief = 1.0 + (nMap.x + nMap.y) * 0.14 * (1.0 - oceanMask);
+    // Real spherical tangent-space normal perturbation for 3D terrain relief
+    vec3 rawT = cross(vec3(0.0, 1.0, 0.0), N);
+    vec3 T = length(rawT) > 0.0005 ? normalize(rawT) : vec3(1.0, 0.0, 0.0);
+    vec3 B = normalize(cross(N, T));
+    vec3 nPerturbed = normalize(N + (T * nMap.x + B * nMap.y) * (1.0 - oceanMask) * 0.58);
+
     float sunDot = dot(N, L);
+    float terrainDot = dot(nPerturbed, L);
 
     float dayFactor = smoothstep(-0.08, 0.18, sunDot);
     float nightFactor = smoothstep(0.06, -0.18, sunDot);
     float twilightBand = exp(-pow(sunDot * 9.5, 2.0));
 
-    float diffuse = max(sunDot, 0.0) * 1.15 + 0.06;
-    vec3 litDay = dayColor * relief * diffuse;
+    float diffuse = max(terrainDot, 0.0) * 1.16 + 0.065;
+    vec3 litDay = dayColor * diffuse;
 
+    // Ocean sun-glint specular reflection
     vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 34.0) * oceanMask * smoothstep(0.0, 0.25, sunDot);
-    litDay += vec3(0.95, 0.97, 1.0) * spec * 0.48;
+    float spec = pow(max(dot(N, H), 0.0), 38.0) * oceanMask * smoothstep(0.0, 0.25, sunDot);
+    litDay += vec3(0.95, 0.97, 1.0) * spec * 0.52;
+
+    // Subtle aerial horizon scattering when viewed at grazing angles
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.1);
+    litDay = mix(litDay, vec3(0.45, 0.68, 0.98), fresnel * 0.26 * dayFactor);
 
     vec3 darkEarth = dayColor * 0.055 + vec3(0.008, 0.012, 0.022);
-    vec3 cityGlow = nightLights * nightFactor * 1.95;
+    vec3 cityGlow = nightLights * nightFactor * 2.05;
     vec3 twilightTint = vec3(0.96, 0.52, 0.22) * twilightBand * 0.18;
 
     vec3 finalColor = mix(darkEarth, litDay, dayFactor) + cityGlow + twilightTint;
     gl_FragColor = vec4(finalColor, 1.0);
+  }
+`;
+
+export const EARTH_TILE_VERTEX_SHADER = `
+  varying vec2 vUv;
+  varying vec3 vNormalWorld;
+  varying vec3 vPosWorld;
+  void main() {
+    vUv = uv;
+    vNormalWorld = normalize(mat3(modelMatrix) * normal);
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vPosWorld = worldPos.xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+export const EARTH_TILE_FRAGMENT_SHADER = `
+  uniform sampler2D uTileMap;
+  uniform vec3 uSunDirection;
+  uniform float uOpacity;
+
+  varying vec2 vUv;
+  varying vec3 vNormalWorld;
+  varying vec3 vPosWorld;
+
+  void main() {
+    vec3 tileRgb = texture2D(uTileMap, vUv).rgb;
+    vec3 N = normalize(vNormalWorld);
+    vec3 L = normalize(uSunDirection);
+    vec3 V = normalize(cameraPosition - vPosWorld);
+
+    float sunDot = dot(N, L);
+    float dayFactor = smoothstep(-0.08, 0.20, sunDot);
+    float twilightBand = exp(-pow(sunDot * 9.5, 2.0));
+
+    float diffuse = max(sunDot, 0.0) * 1.05 + 0.10;
+    vec3 litTile = tileRgb * diffuse;
+
+    // Gentle atmospheric limb perspective matching base Earth shader
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.1);
+    litTile = mix(litTile, vec3(0.45, 0.68, 0.98), fresnel * 0.22 * dayFactor);
+    litTile += vec3(0.96, 0.52, 0.22) * twilightBand * 0.10;
+
+    // Blend tile seamlessly on sunlit hemisphere while letting night city lights show through
+    float alpha = uOpacity * dayFactor;
+    if (alpha < 0.01) discard;
+
+    gl_FragColor = vec4(litTile, alpha);
   }
 `;
 
