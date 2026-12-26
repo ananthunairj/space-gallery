@@ -1,0 +1,8 @@
+{
+  "name": "space-gallery",
+  "compatibility_date": "2026-12-26",
+  "assets": {
+    "directory": "./dist/space-gallery/browser",
+    "not_found_handling": "single-page-application"
+  }
+}
