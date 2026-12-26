@@ -900,6 +900,11 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   private cameraFlyTarget?: THREE.Vector3;
   private animationFrameId?: number;
   private initFrameId?: number;
+  private orbitBuildFrameId?: number;
+  private deferredAssetTimer?: ReturnType<typeof setTimeout>;
+  private geoTimer?: ReturnType<typeof setTimeout>;
+  private orbitSegments = 64;
+  private destroyed = false;
   private resizeObserver?: ResizeObserver;
 
   private onPointerDownRef?: (e: PointerEvent) => void;
@@ -949,7 +954,12 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       });
     });
 
-    this.loadGeography();
+    this.geoTimer = setTimeout(() => {
+      if (!this.destroyed) {
+        this.loadGeography();
+      }
+    }, 350);
+
     this._satTracker.refreshLiveIssTle().subscribe((tle) => {
       if (!tle) return;
       const issNode = this.satNodes.find((n) => n.state.entry.noradId === '25544');
@@ -1081,6 +1091,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.camera.position.set(initialDir.x * 3.1, initialDir.y * 3.1, initialDir.z * 3.1);
 
     const isMobile = width < 768;
+    this.orbitSegments = isMobile ? 48 : 64;
     this.renderer = new THREE.WebGLRenderer({ antialias: !isMobile, alpha: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 1.75));
     this.renderer.setSize(width, height);
@@ -1106,52 +1117,56 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     satSunLight.position.copy(this._sunVec).multiplyScalar(12);
     this.scene.add(ambientLight, satSunLight);
 
-    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = Math.min(isMobile ? 2 : 4, this.renderer.capabilities.getMaxAnisotropy());
     const loader = new THREE.TextureLoader();
 
-    const loadTex = (path: string, srgb = false): THREE.Texture => {
-      const tex = loader.load(path);
+    const loadTex = (path: string, srgb = false, onReady?: (t: THREE.Texture) => void): THREE.Texture => {
+      const tex = loader.load(path, (loaded) => onReady?.(loaded));
       if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = maxAniso;
       this.texturesToDispose.push(tex);
       return tex;
     };
 
-    const dayMap = loadTex('assets/textures/earth_day_4096.jpg', true);
-    const nightMap = loadTex('assets/textures/earth_night_4096.jpg', true);
-    const specularMap = loadTex('assets/textures/earth_specular_2048.jpg');
-    const normalMap = loadTex('assets/textures/earth_normal_2048.jpg');
-    const cloudsMap = loadTex('assets/textures/earth_clouds_1024.png');
+    const makeSolidTex = (r: number, g: number, b: number): THREE.DataTexture => {
+      const data = new Uint8Array([r, g, b, 255]);
+      const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+      tex.needsUpdate = true;
+      this.texturesToDispose.push(tex);
+      return tex;
+    };
+
+    const dayPath = isMobile
+      ? 'assets/textures/earth_day_2048.jpg'
+      : 'assets/textures/earth_day_4096.jpg';
+    const nightPath = isMobile
+      ? 'assets/textures/earth_night_2048.jpg'
+      : 'assets/textures/earth_night_4096.jpg';
+
+    const dayMap = loadTex(dayPath, true);
+    const nightMap = loadTex(nightPath, true);
+    const specularPlaceholder = makeSolidTex(0, 0, 0);
+    const normalPlaceholder = makeSolidTex(128, 128, 255);
 
     this.earthShaderMat = new THREE.ShaderMaterial({
       uniforms: {
         uDayMap: { value: dayMap },
         uNightMap: { value: nightMap },
-        uSpecularMap: { value: specularMap },
-        uNormalMap: { value: normalMap },
+        uSpecularMap: { value: specularPlaceholder },
+        uNormalMap: { value: normalPlaceholder },
         uSunDirection: { value: this._sunVec.clone() },
       },
       vertexShader: EARTH_DAY_NIGHT_VERTEX_SHADER,
       fragmentShader: EARTH_DAY_NIGHT_FRAGMENT_SHADER,
     });
 
-    const earthSegs = isMobile ? 64 : 80;
+    const earthSegs = isMobile ? 48 : 64;
+    const secondarySegs = isMobile ? 36 : 48;
     this.earthMesh = new THREE.Mesh(
       new THREE.SphereGeometry(this.earthRadius, earthSegs, earthSegs),
       this.earthShaderMat
     );
     this.scene.add(this.earthMesh);
-
-    this.cloudsMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(this.earthRadius * 1.008, 48, 48),
-      new THREE.MeshLambertMaterial({
-        map: cloudsMap,
-        transparent: true,
-        opacity: 0.34,
-        depthWrite: false,
-      })
-    );
-    this.scene.add(this.cloudsMesh);
 
     this.atmosphereMat = new THREE.ShaderMaterial({
       uniforms: { uSunDirection: { value: this._sunVec.clone() } },
@@ -1163,8 +1178,42 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       depthWrite: false,
     });
     this.scene.add(
-      new THREE.Mesh(new THREE.SphereGeometry(this.earthRadius * 1.038, 48, 48), this.atmosphereMat)
+      new THREE.Mesh(
+        new THREE.SphereGeometry(this.earthRadius * 1.038, secondarySegs, secondarySegs),
+        this.atmosphereMat
+      )
     );
+
+    // Defer secondary surface maps & cloud layer slightly so primary Earth paints immediately
+    this.deferredAssetTimer = setTimeout(() => {
+      if (this.destroyed || !this.scene || !this.earthShaderMat) return;
+
+      loadTex('assets/textures/earth_specular_2048.jpg', false, (loaded) => {
+        if (!this.destroyed && this.earthShaderMat) {
+          this.earthShaderMat.uniforms['uSpecularMap'].value = loaded;
+        }
+      });
+
+      loadTex('assets/textures/earth_normal_2048.jpg', false, (loaded) => {
+        if (!this.destroyed && this.earthShaderMat) {
+          this.earthShaderMat.uniforms['uNormalMap'].value = loaded;
+        }
+      });
+
+      loadTex('assets/textures/earth_clouds_1024.png', false, (cloudsMap) => {
+        if (this.destroyed || !this.scene) return;
+        this.cloudsMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(this.earthRadius * 1.008, secondarySegs, secondarySegs),
+          new THREE.MeshLambertMaterial({
+            map: cloudsMap,
+            transparent: true,
+            opacity: 0.34,
+            depthWrite: false,
+          })
+        );
+        this.scene.add(this.cloudsMesh);
+      });
+    }, 180);
 
     this.terminatorRing = this.createTerminatorLine(this._sunVec);
     this.scene.add(this.terminatorRing);
@@ -1218,14 +1267,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       const satGroup = createSatelliteMesh(state.entry.colorHex);
       const hitMesh = satGroup.getObjectByName('hitCollider') as THREE.Mesh;
 
-      const orbitPoints = this._satTracker
-        .computeOrbitPoints(state, now, this.earthRadius, 96)
-        .map((p) => new THREE.Vector3(p.x, p.y, p.z));
-      if (orbitPoints.length > 0) {
-        orbitPoints.push(orbitPoints[0].clone());
-      }
-
-      const orbitGeo = new THREE.BufferGeometry().setFromPoints(orbitPoints);
+      const orbitGeo = new THREE.BufferGeometry();
       const orbitMat = new THREE.LineBasicMaterial({
         color: state.entry.colorHex,
         transparent: true,
@@ -1246,6 +1288,22 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       this.satNodes.push(node);
       this.visibleHitMeshes.push(hitMesh);
     }
+
+    // Stagger orbital ring propagation (2 satellites/frame) so startup frame stays fast
+    this.scheduleOrbitLinesBuild(0);
+  }
+
+  private scheduleOrbitLinesBuild(startIdx: number): void {
+    if (this.destroyed || startIdx >= this.satNodes.length) return;
+    this.orbitBuildFrameId = requestAnimationFrame(() => {
+      if (this.destroyed) return;
+      const now = this.getSimulationDate();
+      const end = Math.min(startIdx + 2, this.satNodes.length);
+      for (let i = startIdx; i < end; i++) {
+        this.rebuildOrbitLine(this.satNodes[i], now);
+      }
+      this.scheduleOrbitLinesBuild(end);
+    });
   }
 
   private createTerminatorLine(sunDir: THREE.Vector3): THREE.LineLoop {
@@ -1288,7 +1346,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private rebuildOrbitLine(node: SatelliteSceneNode, simDate: Date): void {
     const pts = this._satTracker
-      .computeOrbitPoints(node.state, simDate, this.earthRadius, 96)
+      .computeOrbitPoints(node.state, simDate, this.earthRadius, this.orbitSegments)
       .map((p) => new THREE.Vector3(p.x, p.y, p.z));
     if (pts.length > 0) {
       pts.push(pts[0].clone());
@@ -1298,7 +1356,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   private createStarfield(): THREE.Points {
-    const count = 1400;
+    const count = 900;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       const radius = 18 + Math.random() * 28;
@@ -1712,6 +1770,12 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    if (this.deferredAssetTimer) clearTimeout(this.deferredAssetTimer);
+    if (this.geoTimer) clearTimeout(this.geoTimer);
+    if (this.orbitBuildFrameId !== undefined) {
+      cancelAnimationFrame(this.orbitBuildFrameId);
+    }
     if (this.initFrameId !== undefined) {
       cancelAnimationFrame(this.initFrameId);
     }
