@@ -421,6 +421,39 @@ import { SpaceCategory, SpaceGalleryItem } from '../../../core/models/space-imag
         font-weight: 600;
         cursor: pointer;
       }
+
+      @media (max-width: 640px) {
+        .cosmos-page {
+          padding: 1.25rem 1rem 3rem;
+        }
+
+        .search-box {
+          width: 100%;
+        }
+
+        .search-box input {
+          min-width: 0;
+          flex: 1;
+        }
+
+        .filter-pills {
+          margin: 1.1rem 0 1.35rem;
+        }
+
+        .gallery-grid,
+        .skeleton-grid {
+          grid-template-columns: 1fr;
+          gap: 1rem;
+        }
+
+        .lightbox {
+          padding: 0.75rem;
+        }
+
+        .lightbox-info {
+          padding: 1rem 1.1rem 1.25rem;
+        }
+      }
     `,
   ],
 })

@@ -260,6 +260,7 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         height: 100%;
         min-height: 100%;
         cursor: grab;
+        touch-action: none;
         border-radius: 0;
         overflow: hidden;
         background: radial-gradient(circle at 50% 45%, #111520 0%, #050608 75%);
@@ -603,6 +604,68 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         font-size: 0.76rem;
         color: #f4f4f5;
       }
+
+      @media (max-width: 768px) {
+        .globe-top-hud {
+          top: 0.55rem;
+          left: 0.55rem;
+          right: 0.55rem;
+          gap: 0.4rem;
+        }
+
+        .hud-left-controls,
+        .hud-right-controls {
+          width: 100%;
+          justify-content: space-between;
+          gap: 0.35rem;
+        }
+
+        .hud-pill {
+          padding: 0.32rem 0.58rem;
+          font-size: 0.68rem;
+        }
+
+        .country-finder {
+          flex: 1;
+          min-width: 140px;
+          max-width: 220px;
+        }
+
+        .country-finder input {
+          width: 100%;
+          min-width: 0;
+          font-size: 0.72rem;
+        }
+
+        .solar-status-pill {
+          padding: 0.32rem 0.58rem;
+          font-size: 0.66rem;
+          max-width: 68%;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .location-card {
+          left: 0.65rem;
+          right: 0.65rem;
+          bottom: 3.1rem;
+          min-width: 0;
+          max-width: none;
+          padding: 0.68rem 0.85rem;
+        }
+
+        .loc-header h3 {
+          font-size: 0.9rem;
+        }
+
+        .sat-tooltip {
+          max-width: calc(100vw - 1.5rem);
+          min-width: 195px;
+          padding: 0.65rem 0.75rem;
+          transform: translate(-50%, -115%);
+        }
+      }
     `,
   ],
 })
@@ -673,12 +736,14 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private cameraFlyTarget?: THREE.Vector3;
   private animationFrameId?: number;
+  private initFrameId?: number;
   private resizeObserver?: ResizeObserver;
 
   private onPointerDownRef?: (e: PointerEvent) => void;
   private onPointerMoveRef?: (e: PointerEvent) => void;
   private onPointerUpRef?: (e: PointerEvent) => void;
   private onPointerLeaveRef?: () => void;
+  private onVisibilityRef?: () => void;
 
   constructor(
     @Inject(PLATFORM_ID) platformId: object,
@@ -699,10 +764,26 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     if (!this.isBrowser) return;
 
     this._ngZone.runOutsideAngular(() => {
-      this.initScene();
-      this.initSatellites();
-      this.bindPointerEvents();
-      this.animate();
+      this.initFrameId = requestAnimationFrame(() => {
+        this.initFrameId = undefined;
+        this.initScene();
+        this.initSatellites();
+        this.bindPointerEvents();
+        this.onVisibilityRef = () => {
+          if (document.hidden) {
+            if (this.animationFrameId !== undefined) {
+              cancelAnimationFrame(this.animationFrameId);
+              this.animationFrameId = undefined;
+            }
+          } else if (this.animationFrameId === undefined) {
+            this.animationFrameId = requestAnimationFrame(this.animate);
+          }
+        };
+        document.addEventListener('visibilitychange', this.onVisibilityRef);
+        if (!document.hidden) {
+          this.animate();
+        }
+      });
     });
 
     this.loadGeography();
@@ -791,9 +872,11 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     const initialDir = latLonToCartesian(20, 72, 1);
     this.camera.position.set(initialDir.x * 3.1, initialDir.y * 3.1, initialDir.z * 3.1);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const isMobile = width < 768;
+    this.renderer = new THREE.WebGLRenderer({ antialias: !isMobile, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 1.75));
     this.renderer.setSize(width, height);
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -815,7 +898,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     satSunLight.position.copy(this._sunVec).multiplyScalar(12);
     this.scene.add(ambientLight, satSunLight);
 
-    const maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     const loader = new THREE.TextureLoader();
 
     const loadTex = (path: string, srgb = false): THREE.Texture => {
@@ -844,14 +927,15 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       fragmentShader: EARTH_DAY_NIGHT_FRAGMENT_SHADER,
     });
 
+    const earthSegs = isMobile ? 64 : 80;
     this.earthMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(this.earthRadius, 96, 96),
+      new THREE.SphereGeometry(this.earthRadius, earthSegs, earthSegs),
       this.earthShaderMat
     );
     this.scene.add(this.earthMesh);
 
     this.cloudsMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(this.earthRadius * 1.008, 64, 64),
+      new THREE.SphereGeometry(this.earthRadius * 1.008, 48, 48),
       new THREE.MeshLambertMaterial({
         map: cloudsMap,
         transparent: true,
@@ -871,7 +955,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       depthWrite: false,
     });
     this.scene.add(
-      new THREE.Mesh(new THREE.SphereGeometry(this.earthRadius * 1.038, 64, 64), this.atmosphereMat)
+      new THREE.Mesh(new THREE.SphereGeometry(this.earthRadius * 1.038, 48, 48), this.atmosphereMat)
     );
 
     this.terminatorRing = this.createTerminatorLine(this._sunVec);
@@ -1034,6 +1118,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     };
 
     this.onPointerMoveRef = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       const rect = el.getBoundingClientRect();
       this.pointerPx = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1044,8 +1129,12 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
     this.onPointerUpRef = (e: PointerEvent) => {
       const moved = Math.hypot(e.clientX - this.pointerDownPx.x, e.clientY - this.pointerDownPx.y);
-      if (moved > 5 || !this.camera || !this.earthMesh) return;
+      if (moved > 8 || !this.camera || !this.earthMesh) return;
       if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
+
+      const rect = el.getBoundingClientRect();
+      this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
       const hits = this.raycaster.intersectObject(this.earthMesh, false);
@@ -1358,8 +1447,14 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   ngOnDestroy(): void {
+    if (this.initFrameId !== undefined) {
+      cancelAnimationFrame(this.initFrameId);
+    }
     if (this.animationFrameId !== undefined) {
       cancelAnimationFrame(this.animationFrameId);
+    }
+    if (this.onVisibilityRef) {
+      document.removeEventListener('visibilitychange', this.onVisibilityRef);
     }
     this.resizeObserver?.disconnect();
 

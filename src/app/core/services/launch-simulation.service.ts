@@ -1,7 +1,7 @@
-import { Inject, Injectable, PLATFORM_ID, signal } from '@angular/core';
+import { Inject, Injectable, OnDestroy, PLATFORM_ID, signal } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
-import { catchError, Observable, of, tap, timeout } from 'rxjs';
+import { catchError, interval, Observable, of, Subscription, tap, timeout } from 'rxjs';
 import { environment } from '../../environments/environment';
 import {
   LaunchVehicleConfig,
@@ -81,13 +81,46 @@ const FALLBACK_VEHICLES: LaunchVehicleConfig[] = [
 @Injectable({
   providedIn: 'root',
 })
-export class LaunchSimulationService {
+export class LaunchSimulationService implements OnDestroy {
   readonly serviceOnline = signal<boolean | null>(null);
+  private warmedUp = false;
+  private keepAliveSub?: Subscription;
+  private readonly keepAliveIntervalMs = 13 * 60 * 1000;
 
   constructor(
     private http: HttpClient,
     @Inject(PLATFORM_ID) private platformId: object
   ) {}
+
+  ngOnDestroy(): void {
+    this.keepAliveSub?.unsubscribe();
+  }
+
+  warmUp(): void {
+    if (!isPlatformBrowser(this.platformId) || this.warmedUp) {
+      return;
+    }
+    this.warmedUp = true;
+
+    this.pingHealth();
+    this.keepAliveSub = interval(this.keepAliveIntervalMs).subscribe(() => {
+      this.pingHealth();
+    });
+  }
+
+  private pingHealth(): void {
+    this.http
+      .get(`${environment.api.goServiceHttpUrl}/health`)
+      .pipe(
+        timeout(45000),
+        tap(() => this.serviceOnline.set(true)),
+        catchError(() => {
+          this.serviceOnline.set(false);
+          return of(null);
+        })
+      )
+      .subscribe();
+  }
 
   fetchVehicles(): Observable<LaunchVehicleConfig[]> {
     if (!isPlatformBrowser(this.platformId)) {
@@ -97,7 +130,7 @@ export class LaunchSimulationService {
     return this.http
       .get<LaunchVehicleConfig[]>(`${environment.api.goServiceHttpUrl}/vehicles`)
       .pipe(
-        timeout(2500),
+        timeout(45000),
         tap(() => this.serviceOnline.set(true)),
         catchError(() => {
           this.serviceOnline.set(false);
@@ -158,7 +191,7 @@ export class LaunchSimulationService {
         if (!completedCleanly) {
           subscriber.error(
             new Error(
-              'Unable to connect to Go Simulation Service at ws://localhost:8080/orbitalStream. Make sure goService is running.'
+              'The launch simulation engine is currently unavailable or waking up. Please try again in a few moments.'
             )
           );
         }

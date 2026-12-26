@@ -30,29 +30,35 @@ import {
         <div>
           <div class="eyebrow">
             <span class="pulse" [class.online]="serviceOnline() === true"></span>
-            EARTH-TO-ORBIT TRAJECTORY PREDICTOR · GO PHYSICS ENGINE
+            EARTH-TO-ORBIT TRAJECTORY PREDICTOR
           </div>
           <h1>Launch Stimulation</h1>
           <p>
-            Select a launch vehicle to stream real-time stage-by-stage ascent physics from
-            <code>goService</code> and plot velocity, pitch angle, altitude, and downrange trajectory.
+            Select a launch vehicle to simulate stage-by-stage ascent physics and plot
+            velocity, pitch angle, altitude, and downrange trajectory.
           </p>
         </div>
 
         <div class="header-actions">
-          <span
+          <div
             class="service-pill"
             [class.online]="serviceOnline() === true"
             [class.offline]="serviceOnline() === false"
+            [class.connecting]="serviceOnline() === null"
+            role="status"
+            aria-live="polite"
           >
-            @if (serviceOnline() === true) {
-              goService: Connected (:8080)
-            } @else if (serviceOnline() === false) {
-              goService: Offline (using local vehicle specs)
-            } @else {
-              goService: Checking...
-            }
-          </span>
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-label">
+              @if (serviceOnline() === true) {
+                Engine Connected
+              } @else if (serviceOnline() === false) {
+                Engine Offline
+              } @else {
+                Connecting Engine
+              }
+            </span>
+          </div>
 
           <button
             type="button"
@@ -72,11 +78,7 @@ import {
       @if (errorMessage()) {
         <div class="error-banner" role="alert">
           <div>
-            <strong>Simulation Connection Error:</strong> {{ errorMessage() }}
-            <span class="hint">
-              Start the Go service in <code>satelliteGohelper/goService</code> using
-              <code>go run .</code> and try again.
-            </span>
+            <strong>Simulation Unavailable:</strong> {{ errorMessage() }}
           </div>
           <button type="button" class="retry-btn" (click)="startSimulation()">Retry</button>
         </div>
@@ -108,7 +110,7 @@ import {
         </div>
       </section>
 
-      @if (hasRun()) {
+      @if (hasRun() && !errorMessage() && (running() || telemetry().length > 0)) {
         <!-- KPI Summary -->
         <section class="kpi-strip" aria-label="Orbital prediction summary">
           <div class="kpi-card">
@@ -137,7 +139,7 @@ import {
         <section class="charts-grid" aria-label="Launch telemetry charts">
           <app-telemetry-chart
             title="Velocity vs Time"
-            subtitle="Ascent velocity profile from goService (km/s)"
+            subtitle="Ascent velocity profile (km/s)"
             xLabel="Time"
             yLabel="Velocity"
             xUnit="s"
@@ -263,24 +265,68 @@ import {
       }
 
       .service-pill {
-        font-size: 0.78rem;
-        padding: 0.42rem 0.75rem;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.55rem;
+        font-size: 0.8rem;
+        font-weight: 500;
+        letter-spacing: 0.02em;
+        padding: 0.5rem 0.9rem;
         border-radius: 999px;
         border: 1px solid rgba(255, 255, 255, 0.12);
-        background: rgba(255, 255, 255, 0.04);
+        background: rgba(19, 23, 34, 0.72);
+        backdrop-filter: blur(8px);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
         color: #a1a1aa;
+        transition: border-color 0.25s ease, background 0.25s ease, color 0.25s ease;
+      }
+
+      .status-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #a1a1aa;
+        flex-shrink: 0;
       }
 
       .service-pill.online {
         border-color: rgba(16, 185, 129, 0.35);
-        background: rgba(16, 185, 129, 0.12);
-        color: #34d399;
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(16, 185, 129, 0.04));
+        color: #6ee7b7;
+      }
+
+      .service-pill.online .status-dot {
+        background: #10b981;
+        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22), 0 0 10px #10b981;
+        animation: statusPulse 2.2s ease-in-out infinite;
       }
 
       .service-pill.offline {
         border-color: rgba(245, 158, 11, 0.35);
-        background: rgba(245, 158, 11, 0.1);
-        color: #fbbf24;
+        background: linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(245, 158, 11, 0.04));
+        color: #fcd34d;
+      }
+
+      .service-pill.offline .status-dot {
+        background: #f59e0b;
+        box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
+      }
+
+      .service-pill.connecting .status-dot {
+        background: #38bdf8;
+        box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+        animation: statusPulse 1.2s ease-in-out infinite;
+      }
+
+      @keyframes statusPulse {
+        0%, 100% {
+          opacity: 1;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 0.65;
+          transform: scale(0.88);
+        }
       }
 
       .run-btn {
@@ -527,6 +573,32 @@ import {
       @media (max-width: 640px) {
         .sim-page {
           padding: 1.25rem 1rem 3rem;
+          gap: 1.25rem;
+        }
+
+        .header-actions {
+          width: 100%;
+          justify-content: space-between;
+        }
+
+        .run-btn {
+          width: 100%;
+        }
+
+        .vehicle-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 0.65rem;
+        }
+
+        .kpi-strip {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 0.65rem;
+        }
+      }
+
+      @media (max-width: 400px) {
+        .vehicle-grid {
+          grid-template-columns: 1fr;
         }
       }
     `,
@@ -671,6 +743,9 @@ export class LaunchSimulationComponent implements OnInit, OnDestroy {
         error: (err: Error) => {
           this.telemetry.set([...buffer]);
           this.running.set(false);
+          if (buffer.length === 0) {
+            this.hasRun.set(false);
+          }
           this.errorMessage.set(err.message);
         },
         complete: () => {

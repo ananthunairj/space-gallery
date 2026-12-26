@@ -49,7 +49,7 @@ type DragActionMode = 'rotate' | 'move';
           class="ctrl-btn primary"
           (click)="toggleSeparate()"
         >
-          {{ isSeparated() ? 'Assemble Vehicle' : 'Separate into 3 Parts' }}
+          {{ isSeparated() ? 'Assemble Vehicle' : 'Separate Parts' }}
         </button>
 
         @if (isSeparated()) {
@@ -161,9 +161,9 @@ type DragActionMode = 'rotate' | 'move';
       @if (!isMinimized) {
         <div class="viewer-hint">
           @if (!isSeparated()) {
-            Click model to split into 3 parts · Right-drag or Plane ↑/↓ to scroll 3D plane · Scroll to zoom
+            Tap or click model to separate parts · Drag to orbit · Pinch or scroll to zoom
           } @else {
-            Drag part to {{ dragMode() === 'rotate' ? 'rotate' : 'move' }} · Right-drag to pan plane
+            Drag part to {{ dragMode() === 'rotate' ? 'rotate' : 'move' }} · Two-finger / right-drag to pan
           }
         </div>
       }
@@ -184,6 +184,9 @@ type DragActionMode = 'rotate' | 'move';
         min-height: 240px;
         overflow: hidden;
         cursor: grab;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
         background: radial-gradient(circle at 50% 42%, #14171f 0%, #06070a 80%);
       }
 
@@ -319,6 +322,47 @@ type DragActionMode = 'rotate' | 'move';
         font-size: 0.7rem;
         pointer-events: none;
       }
+
+      @media (max-width: 768px) {
+        .viewer-controls {
+          top: 0.55rem;
+          left: 0.55rem;
+          right: 0.55rem;
+          gap: 0.3rem;
+        }
+
+        .camera-dock {
+          top: auto;
+          bottom: 0.55rem;
+          left: 0.55rem;
+          right: 0.55rem;
+          justify-content: center;
+          gap: 0.25rem;
+        }
+
+        .ctrl-btn,
+        .dock-btn {
+          padding: 0.36rem 0.58rem;
+          font-size: 0.68rem;
+        }
+
+        .dock-sep {
+          display: none;
+        }
+
+        .viewer-hint {
+          left: 0.55rem;
+          right: 0.55rem;
+          bottom: 3.1rem;
+          font-size: 0.64rem;
+          text-align: center;
+        }
+
+        .part-badge {
+          font-size: 0.64rem;
+          padding: 0.22rem 0.5rem;
+        }
+      }
     `,
   ],
 })
@@ -367,10 +411,14 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
   private manualPartMoved = new Set<number>();
 
   private animationFrameId?: number;
+  private initFrameId?: number;
+  private idleFramesRemaining = 0;
   private resizeObserver?: ResizeObserver;
   private onDownRef?: (e: PointerEvent) => void;
   private onMoveRef?: (e: PointerEvent) => void;
   private onUpRef?: (e: PointerEvent) => void;
+  private onCancelRef?: (e: PointerEvent) => void;
+  private onVisibilityRef?: () => void;
 
   constructor(
     @Inject(PLATFORM_ID) platformId: object,
@@ -383,10 +431,13 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     if (!this.isBrowser) return;
 
     this._ngZone.runOutsideAngular(() => {
-      this.initScene();
-      this.loadVehicleIntoScene();
-      this.bindPointerEvents();
-      this.animate();
+      this.initFrameId = requestAnimationFrame(() => {
+        this.initFrameId = undefined;
+        this.initScene();
+        this.loadVehicleIntoScene();
+        this.bindPointerEvents();
+        this.requestFrames(12);
+      });
     });
   }
 
@@ -411,6 +462,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
         if (this.axisGuideLine) this.axisGuideLine.visible = true;
       }
       this._lastCamPos.set(999, 999, 999);
+      this.requestFrames(45);
     }
   }
 
@@ -432,6 +484,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
       }
     }
     this._lastCamPos.set(999, 999, 999);
+    this.requestFrames(50);
   }
 
   resetPartPoses(): void {
@@ -442,6 +495,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
       part.group.position.copy(target);
     }
     this._lastCamPos.set(999, 999, 999);
+    this.requestFrames(10);
   }
 
   shiftPlaneY(deltaY: number): void {
@@ -450,6 +504,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.controls.target.y += deltaY;
     this.controls.update();
     this._lastCamPos.set(999, 999, 999);
+    this.requestFrames(12);
   }
 
   zoomStep(factor: number): void {
@@ -464,6 +519,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.camera.position.copy(this.controls.target).add(this._offsetVec);
     this.controls.update();
     this._lastCamPos.set(999, 999, 999);
+    this.requestFrames(12);
   }
 
   minimizePlane(): void {
@@ -472,6 +528,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.camera.position.copy(this.controls.target).add(this._offsetVec);
     this.controls.update();
     this._lastCamPos.set(999, 999, 999);
+    this.requestFrames(12);
   }
 
   resetCamera(): void {
@@ -485,6 +542,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     }
     this.controls.update();
     this._lastCamPos.set(999, 999, 999);
+    this.requestFrames(12);
   }
 
   selectPart(partNumber: 1 | 2 | 3): void {
@@ -502,11 +560,12 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 150);
     this.camera.position.set(3.8, 1.45, 4.6);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -522,6 +581,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.controls.screenSpacePanning = true;
     this.controls.minDistance = 1.4;
     this.controls.maxDistance = 28;
+    this.controls.addEventListener('change', () => this.requestFrames(16));
 
     const ambient = new THREE.AmbientLight(0xd4d4d8, 0.85);
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
@@ -552,18 +612,34 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
+
+    this.onVisibilityRef = () => {
+      if (!document.hidden) {
+        this.requestFrames(4);
+      }
+    };
+    document.addEventListener('visibilitychange', this.onVisibilityRef);
   }
 
   private loadVehicleIntoScene(): void {
     if (!this.vehicleRoot || !this.camera || !this.controls) return;
 
+    const disposedMaterials = new Set<THREE.Material>();
     for (const part of this.builtParts) {
       this.vehicleRoot.remove(part.group);
       part.group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => disposedMaterials.add(m));
+          } else if (obj.material) {
+            disposedMaterials.add(obj.material);
+          }
         }
       });
+    }
+    for (const mat of disposedMaterials) {
+      mat.dispose();
     }
 
     this.builtParts = buildVehicleThreeParts(this.vehicle.id, this.extraTextures);
@@ -577,13 +653,17 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
 
     this.resetCamera();
     if (this.axisGuideLine) this.axisGuideLine.visible = false;
+    this.requestFrames(12);
   }
 
   private bindPointerEvents(): void {
     const el = this.containerRef.nativeElement;
 
     this.onDownRef = (e: PointerEvent) => {
-      if ((e.target as HTMLElement)?.tagName !== 'CANVAS' || e.button !== 0) return;
+      if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!e.isPrimary) return;
+
       this.updateNdc(e);
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
       this.pointerPrevPos = { x: e.clientX, y: e.clientY };
@@ -598,7 +678,11 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
             this.draggingPartRef = part;
             this.manualPartMoved.add(part.partNumber);
             if (this.controls) this.controls.enabled = false;
-            el.setPointerCapture(e.pointerId);
+            try {
+              el.setPointerCapture(e.pointerId);
+            } catch {
+              // Ignore if capture is unsupported
+            }
 
             const camDir = new THREE.Vector3();
             this.camera.getWorldDirection(camDir);
@@ -615,7 +699,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     };
 
     this.onMoveRef = (e: PointerEvent) => {
-      if (!this.draggingPartRef || !this.camera) return;
+      if (!this.draggingPartRef || !this.camera || !e.isPrimary) return;
       this.updateNdc(e);
 
       const dx = e.clientX - this.pointerPrevPos.x;
@@ -636,22 +720,35 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
           this._lastCamPos.set(999, 999, 999);
         }
       }
+      this.requestFrames(8);
     };
 
-    this.onUpRef = (e: PointerEvent) => {
-      const wasDraggingPart = this.draggingPartRef !== null;
+    const endPartDrag = (e: PointerEvent) => {
       if (this.draggingPartRef) {
         this.draggingPartRef = null;
         if (this.controls) this.controls.enabled = true;
         if (el.hasPointerCapture(e.pointerId)) {
-          el.releasePointerCapture(e.pointerId);
+          try {
+            el.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
         }
         this._ngZone.run(() => this.activeDragPart.set(null));
+        return true;
       }
+      return false;
+    };
 
-      if ((e.target as HTMLElement)?.tagName !== 'CANVAS' || e.button !== 0) return;
+    this.onUpRef = (e: PointerEvent) => {
+      if (!e.isPrimary) return;
+      const wasDraggingPart = endPartDrag(e);
+
+      if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
       const moved = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-      if (moved > 5 || !this.camera) return;
+      if (moved > 8 || !this.camera) return;
 
       this.updateNdc(e);
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
@@ -666,9 +763,14 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
       }
     };
 
+    this.onCancelRef = (e: PointerEvent) => {
+      endPartDrag(e);
+    };
+
     el.addEventListener('pointerdown', this.onDownRef);
     el.addEventListener('pointermove', this.onMoveRef);
     el.addEventListener('pointerup', this.onUpRef);
+    el.addEventListener('pointercancel', this.onCancelRef);
   }
 
   private updateNdc(e: PointerEvent): void {
@@ -706,9 +808,18 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this._ngZone.run(() => this.projectedLabels.set(labels));
   }
 
+  private requestFrames(count = 12): void {
+    if (count > this.idleFramesRemaining) {
+      this.idleFramesRemaining = count;
+    }
+    if (this.animationFrameId === undefined && !document.hidden) {
+      this.animationFrameId = requestAnimationFrame(this.animate);
+    }
+  }
+
   private animate = (): void => {
-    this.animationFrameId = requestAnimationFrame(this.animate);
-    if (!this.renderer || !this.scene || !this.camera) return;
+    this.animationFrameId = undefined;
+    if (!this.renderer || !this.scene || !this.camera || document.hidden) return;
 
     const separated = this.isSeparated();
     let animatingParts = false;
@@ -724,7 +835,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
       }
     }
 
-    this.controls?.update();
+    const controlsChanged = this.controls?.update() ?? false;
 
     if (
       separated &&
@@ -737,6 +848,13 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     }
 
     this.renderer.render(this.scene, this.camera);
+
+    if (this.idleFramesRemaining > 0) {
+      this.idleFramesRemaining--;
+    }
+    if (animatingParts || controlsChanged || this.draggingPartRef !== null || this.idleFramesRemaining > 0) {
+      this.animationFrameId = requestAnimationFrame(this.animate);
+    }
   };
 
   private handleResize(): void {
@@ -748,11 +866,18 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this._lastCamPos.set(999, 999, 999);
+    this.requestFrames(4);
   }
 
   ngOnDestroy(): void {
+    if (this.initFrameId !== undefined) {
+      cancelAnimationFrame(this.initFrameId);
+    }
     if (this.animationFrameId !== undefined) {
       cancelAnimationFrame(this.animationFrameId);
+    }
+    if (this.onVisibilityRef) {
+      document.removeEventListener('visibilitychange', this.onVisibilityRef);
     }
     this.resizeObserver?.disconnect();
 
@@ -760,6 +885,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     if (this.onDownRef) el.removeEventListener('pointerdown', this.onDownRef);
     if (this.onMoveRef) el.removeEventListener('pointermove', this.onMoveRef);
     if (this.onUpRef) el.removeEventListener('pointerup', this.onUpRef);
+    if (this.onCancelRef) el.removeEventListener('pointercancel', this.onCancelRef);
 
     this.controls?.dispose();
     this.envRenderTarget?.dispose();

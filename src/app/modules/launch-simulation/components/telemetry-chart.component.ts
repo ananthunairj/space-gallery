@@ -48,6 +48,9 @@ export interface StageMarker {
             preserveAspectRatio="none"
             (mousemove)="onMouseMove($event)"
             (mouseleave)="hoveredIndex.set(null)"
+            (touchstart)="onTouchMove($event)"
+            (touchmove)="onTouchMove($event)"
+            (touchend)="hoveredIndex.set(null)"
           >
             <defs>
               <linearGradient [attr.id]="gradientId" x1="0" y1="0" x2="0" y2="1">
@@ -247,6 +250,17 @@ export interface StageMarker {
         height: 100%;
         display: block;
         cursor: crosshair;
+        touch-action: pan-y;
+      }
+
+      @media (max-width: 640px) {
+        .chart-card {
+          padding: 0.9rem 0.95rem;
+        }
+
+        .chart-body {
+          height: 210px;
+        }
       }
 
       .grid-line {
@@ -416,12 +430,22 @@ export class TelemetryChartComponent {
   });
 
   onMouseMove(event: MouseEvent): void {
+    const svg = event.currentTarget as SVGSVGElement;
+    this.updateHoverFromClientX(svg, event.clientX);
+  }
+
+  onTouchMove(event: TouchEvent): void {
+    if (event.touches.length === 0) return;
+    const svg = event.currentTarget as SVGSVGElement;
+    this.updateHoverFromClientX(svg, event.touches[0].clientX);
+  }
+
+  private updateHoverFromClientX(svg: SVGSVGElement, clientX: number): void {
     const pts = this.mappedPoints();
     if (pts.length === 0) return;
 
-    const svg = event.currentTarget as SVGSVGElement;
     const rect = svg.getBoundingClientRect();
-    const relX = ((event.clientX - rect.left) / rect.width) * this.width;
+    const relX = ((clientX - rect.left) / rect.width) * this.width;
 
     let closestIdx = 0;
     let minDist = Infinity;

@@ -209,6 +209,7 @@ export class ConstellationWaveComponent implements AfterViewInit, OnDestroy {
 
   ngAfterViewInit(): void {
     if (!this.isBrowser) return;
+    if (this.zone === 'sidebar' && window.innerWidth <= 820) return;
 
     const canvas = this.canvasRef.nativeElement;
     this.ctx = canvas.getContext('2d');
@@ -219,7 +220,8 @@ export class ConstellationWaveComponent implements AfterViewInit, OnDestroy {
       this.resizeObserver.observe(canvas);
 
       this.sub = this._ambientService.bursts$.subscribe((event) => {
-        if (event.zone !== this.zone) return;
+        if (event.zone !== this.zone || document.hidden) return;
+        if (this.activeBursts.length >= 2) return;
         this.activeBursts.push({
           event,
           startMs: performance.now(),
@@ -234,7 +236,7 @@ export class ConstellationWaveComponent implements AfterViewInit, OnDestroy {
 
   private syncCanvasSize(): void {
     const canvas = this.canvasRef.nativeElement;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const width = canvas.clientWidth || 300;
     const height = canvas.clientHeight || 68;
     canvas.width = Math.floor(width * dpr);

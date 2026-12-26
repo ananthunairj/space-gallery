@@ -711,9 +711,98 @@ interface LiveOrbitalReadout {
         }
 
         .viewport-pane {
-          min-height: 460px;
+          min-height: 440px;
+          height: 54dvh;
           border-right: none;
           border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        .viewport-pane.minimized-pane {
+          min-height: 220px;
+          height: 220px;
+        }
+
+        .dossier-console {
+          overflow-y: visible;
+        }
+      }
+
+      @media (max-width: 640px) {
+        .selector-strip {
+          padding: 0.6rem 0.85rem;
+          gap: 0.55rem;
+        }
+
+        .vehicle-tabs {
+          width: 100%;
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          padding-bottom: 0.2rem;
+          -webkit-overflow-scrolling: touch;
+          scrollbar-width: none;
+        }
+
+        .vehicle-tabs::-webkit-scrollbar {
+          display: none;
+        }
+
+        .vehicle-tab {
+          white-space: nowrap;
+          flex-shrink: 0;
+          padding: 0.36rem 0.72rem;
+          font-size: 0.74rem;
+        }
+
+        .viewport-pane {
+          min-height: 390px;
+          height: 56dvh;
+        }
+
+        .dossier-header,
+        .telemetry-strip,
+        .subsystem-section,
+        .reference-strip,
+        .manifest-section {
+          padding: 0.95rem 1rem;
+        }
+
+        .metric-strip {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .stage-tabs {
+          grid-template-columns: 1fr;
+        }
+
+        .stage-tab {
+          border-right: none;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+          flex-direction: row;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.5rem;
+        }
+
+        .stage-tab:last-child {
+          border-bottom: none;
+        }
+
+        .stage-name {
+          flex: 1;
+        }
+
+        .ref-preview {
+          grid-template-columns: 76px 1fr;
+          gap: 0.65rem;
+        }
+
+        .ref-preview img {
+          width: 76px;
+          height: 56px;
+        }
+
+        .photo-modal {
+          padding: 0.75rem;
         }
       }
     `,
@@ -774,7 +863,9 @@ export class IsroHangarComponent implements OnInit, OnDestroy {
     });
 
     this.telemetryTimer = setInterval(() => {
-      this.tickTime.set(Date.now());
+      if (!document.hidden && this.selectedVehicle().noradId) {
+        this.tickTime.set(Date.now());
+      }
     }, 1000);
   }
 

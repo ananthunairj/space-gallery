@@ -31,9 +31,14 @@ export class ConstellationAmbientService implements OnDestroy {
 
   ensureStarted(): void {
     if (!this.isBrowser || this.started) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     this.started = true;
     this.emitRandomBurst();
-    this.intervalTimer = setInterval(() => this.emitRandomBurst(), 1000);
+    this.intervalTimer = setInterval(() => {
+      if (!document.hidden) {
+        this.emitRandomBurst();
+      }
+    }, 2400);
   }
 
   private emitRandomBurst(): void {

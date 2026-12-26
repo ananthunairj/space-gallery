@@ -31,8 +31,8 @@ import { SpaceGlobeComponent } from '../components/space-globe.component';
         flex: 1;
         display: flex;
         width: 100%;
-        height: calc(100vh - 68px);
-        min-height: 540px;
+        height: 100%;
+        min-height: 460px;
         padding: 0;
         margin: 0;
       }
@@ -71,8 +71,14 @@ import { SpaceGlobeComponent } from '../components/space-globe.component';
 
       @media (max-width: 820px) {
         .globe-page {
-          height: calc(100vh - 126px);
-          min-height: 460px;
+          min-height: 400px;
+        }
+
+        .spin-toggle {
+          right: 0.65rem;
+          bottom: 0.65rem;
+          padding: 0.4rem 0.75rem;
+          font-size: 0.72rem;
         }
       }
     `,

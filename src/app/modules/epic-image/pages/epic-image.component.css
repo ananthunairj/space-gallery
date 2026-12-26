@@ -169,3 +169,26 @@ input[type='date'] {
   color: #10b981;
   font-weight: 500;
 }
+
+@media (max-width: 640px) {
+  .epic-page {
+    padding: 1.25rem 1rem 3rem;
+  }
+
+  .date-control {
+    width: 100%;
+  }
+
+  input[type='date'] {
+    width: 100%;
+  }
+
+  .available-dates {
+    padding: 0.75rem 0.9rem;
+  }
+
+  .image-grid {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+}

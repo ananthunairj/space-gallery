@@ -118,22 +118,40 @@ import { ConstellationWaveComponent } from '../constellation-wave/constellation-
         .left-pane {
           width: 100%;
           height: auto;
-          padding: 0.65rem 0.85rem;
+          padding: 0.5rem 0.65rem;
           border-right: none;
           border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+          overflow-x: auto;
+          overflow-y: hidden;
+          -webkit-overflow-scrolling: touch;
+          scrollbar-width: none;
+        }
+
+        .left-pane::-webkit-scrollbar {
+          display: none;
         }
 
         .side-nav {
           position: static;
           flex-direction: row;
-          justify-content: center;
-          flex-wrap: wrap;
-          gap: 0.45rem;
+          justify-content: flex-start;
+          flex-wrap: nowrap;
+          gap: 0.4rem;
+          width: max-content;
+          min-width: 100%;
         }
 
         .side-nav a {
-          padding: 0.5rem 0.85rem;
-          font-size: 0.84rem;
+          padding: 0.46rem 0.78rem;
+          font-size: 0.8rem;
+          gap: 0.45rem;
+          white-space: nowrap;
+          flex-shrink: 0;
+        }
+
+        .side-nav a svg {
+          width: 16px;
+          height: 16px;
         }
       }
     `,

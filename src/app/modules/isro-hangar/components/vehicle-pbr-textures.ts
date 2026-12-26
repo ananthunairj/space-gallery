@@ -10,7 +10,25 @@ export interface VehiclePbrMaps {
   solarBump: THREE.CanvasTexture;
 }
 
-export function createVehiclePbrMaps(registry: THREE.Texture[]): VehiclePbrMaps {
+let cachedVehicleMaps: VehiclePbrMaps | null = null;
+
+function createScaledCanvas(logicalW: number, logicalH: number, targetW: number, targetH: number): {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d')!;
+  ctx.scale(targetW / logicalW, targetH / logicalH);
+  return { canvas, ctx };
+}
+
+export function createVehiclePbrMaps(_registry: THREE.Texture[]): VehiclePbrMaps {
+  if (cachedVehicleMaps) {
+    return cachedVehicleMaps;
+  }
+
   const kaptonColor = buildKaptonColorMap();
   const kaptonBump = buildKaptonBumpMap();
   const gslvBoosterMap = buildGslvBoosterMap();
@@ -19,17 +37,7 @@ export function createVehiclePbrMaps(registry: THREE.Texture[]): VehiclePbrMaps 
   const solarMap = buildSolarArrayColorMap();
   const solarBump = buildSolarArrayBumpMap();
 
-  registry.push(
-    kaptonColor,
-    kaptonBump,
-    gslvBoosterMap,
-    gslvFairingMap,
-    hullBump,
-    solarMap,
-    solarBump
-  );
-
-  return {
+  cachedVehicleMaps = {
     kaptonColor,
     kaptonBump,
     gslvBoosterMap,
@@ -38,14 +46,13 @@ export function createVehiclePbrMaps(registry: THREE.Texture[]): VehiclePbrMaps 
     solarMap,
     solarBump,
   };
+
+  return cachedVehicleMaps;
 }
 
 function buildKaptonColorMap(): THREE.CanvasTexture {
   const size = 1024;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(size, size, 512, 512);
 
   const grad = ctx.createLinearGradient(0, 0, size, size);
   grad.addColorStop(0, '#facc15');
@@ -93,10 +100,7 @@ function buildKaptonColorMap(): THREE.CanvasTexture {
 
 function buildKaptonBumpMap(): THREE.CanvasTexture {
   const size = 1024;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(size, size, 512, 512);
   ctx.fillStyle = '#808080';
   ctx.fillRect(0, 0, size, size);
 
@@ -122,10 +126,7 @@ function buildKaptonBumpMap(): THREE.CanvasTexture {
 function buildGslvBoosterMap(): THREE.CanvasTexture {
   const w = 1024;
   const h = 1024;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(w, h, 512, 512);
 
   ctx.fillStyle = '#e5e7eb';
   ctx.fillRect(0, 0, w, h);
@@ -165,10 +166,7 @@ function buildGslvBoosterMap(): THREE.CanvasTexture {
 function buildGslvFairingMap(): THREE.CanvasTexture {
   const w = 1024;
   const h = 1024;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(w, h, 512, 512);
 
   ctx.fillStyle = '#f1f5f9';
   ctx.fillRect(0, 0, w, h);
@@ -217,10 +215,7 @@ function buildGslvFairingMap(): THREE.CanvasTexture {
 
 function buildHullPanelBumpMap(): THREE.CanvasTexture {
   const size = 1024;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(size, size, 512, 512);
   ctx.fillStyle = '#808080';
   ctx.fillRect(0, 0, size, size);
 
@@ -256,10 +251,7 @@ function buildHullPanelBumpMap(): THREE.CanvasTexture {
 function buildSolarArrayColorMap(): THREE.CanvasTexture {
   const w = 1024;
   const h = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(w, h, 512, 256);
 
   ctx.fillStyle = '#0c1d44';
   ctx.fillRect(0, 0, w, h);
@@ -307,10 +299,7 @@ function buildSolarArrayColorMap(): THREE.CanvasTexture {
 function buildSolarArrayBumpMap(): THREE.CanvasTexture {
   const w = 1024;
   const h = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(w, h, 512, 256);
   ctx.fillStyle = '#909090';
   ctx.fillRect(0, 0, w, h);
 
