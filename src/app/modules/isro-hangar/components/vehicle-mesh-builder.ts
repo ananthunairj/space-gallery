@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { IsroVehicleKind } from '../../../core/models/isro-vehicle.model';
-import { createVehiclePbrMaps, VehiclePbrMaps } from './vehicle-pbr-textures';
+import {
+  bindMaterialToPbrMaps,
+  createVehiclePbrMaps,
+  VehiclePbrMaps,
+} from './vehicle-pbr-textures';
 
 export interface BuiltVehiclePart {
   partNumber: 1 | 2 | 3;
@@ -35,56 +39,80 @@ export function buildVehicleThreeParts(
 }
 
 function buildGslvMk2(maps: VehiclePbrMaps): BuiltVehiclePart[] {
-  const whiteHull = new THREE.MeshStandardMaterial({
-    color: 0xf1f5f9,
-    bumpMap: maps.hullBump,
-    bumpScale: 0.012,
-    roughness: 0.42,
-    metalness: 0.22,
-  });
-  const boosterHull = new THREE.MeshStandardMaterial({
-    map: maps.gslvBoosterMap,
-    bumpMap: maps.hullBump,
-    bumpScale: 0.01,
-    roughness: 0.4,
-    metalness: 0.2,
-  });
-  const fairingHull = new THREE.MeshStandardMaterial({
-    map: maps.gslvFairingMap,
-    bumpMap: maps.hullBump,
-    bumpScale: 0.008,
-    roughness: 0.36,
-    metalness: 0.18,
-    transparent: true,
-    opacity: 0.88,
-    side: THREE.DoubleSide,
-  });
-  const darkCarbon = new THREE.MeshStandardMaterial({
-    color: 0x18181b,
-    bumpMap: maps.hullBump,
-    bumpScale: 0.015,
-    roughness: 0.38,
-    metalness: 0.78,
-  });
+  const whiteHull = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      color: 0xf1f5f9,
+      bumpMap: maps.hullBump,
+      bumpScale: 0.012,
+      roughness: 0.42,
+      metalness: 0.22,
+    }),
+    undefined,
+    'hullBump'
+  );
+  const boosterHull = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      map: maps.gslvBoosterMap,
+      bumpMap: maps.hullBump,
+      bumpScale: 0.01,
+      roughness: 0.4,
+      metalness: 0.2,
+    }),
+    'gslvBoosterMap',
+    'hullBump'
+  );
+  const fairingHull = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      map: maps.gslvFairingMap,
+      bumpMap: maps.hullBump,
+      bumpScale: 0.008,
+      roughness: 0.36,
+      metalness: 0.18,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+    }),
+    'gslvFairingMap',
+    'hullBump'
+  );
+  const darkCarbon = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      color: 0x18181b,
+      bumpMap: maps.hullBump,
+      bumpScale: 0.015,
+      roughness: 0.38,
+      metalness: 0.78,
+    }),
+    undefined,
+    'hullBump'
+  );
   const vikasCopper = new THREE.MeshStandardMaterial({
     color: 0xb45309,
     roughness: 0.24,
     metalness: 0.92,
   });
-  const cryoSilver = new THREE.MeshStandardMaterial({
-    color: 0xd4d4d8,
-    bumpMap: maps.hullBump,
-    bumpScale: 0.014,
-    roughness: 0.28,
-    metalness: 0.86,
-  });
-  const kaptonGold = new THREE.MeshStandardMaterial({
-    map: maps.kaptonColor,
-    bumpMap: maps.kaptonBump,
-    bumpScale: 0.025,
-    roughness: 0.24,
-    metalness: 0.94,
-  });
+  const cryoSilver = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      color: 0xd4d4d8,
+      bumpMap: maps.hullBump,
+      bumpScale: 0.014,
+      roughness: 0.28,
+      metalness: 0.86,
+    }),
+    undefined,
+    'hullBump'
+  );
+  const kaptonGold = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      map: maps.kaptonColor,
+      bumpMap: maps.kaptonBump,
+      bumpScale: 0.025,
+      roughness: 0.24,
+      metalness: 0.94,
+    }),
+    'kaptonColor',
+    'kaptonBump'
+  );
   const redStripe = new THREE.MeshStandardMaterial({
     color: 0xdc2626,
     roughness: 0.4,
@@ -238,32 +266,44 @@ function buildIsroSatellite(
   kind: Exclude<IsroVehicleKind, 'gslv-mk2'>,
   maps: VehiclePbrMaps
 ): BuiltVehiclePart[] {
-  const kaptonGold = new THREE.MeshStandardMaterial({
-    map: maps.kaptonColor,
-    bumpMap: maps.kaptonBump,
-    bumpScale: 0.032,
-    roughness: 0.22,
-    metalness: 0.94,
-  });
-  const titanium = new THREE.MeshStandardMaterial({
-    color: 0xd4d4d8,
-    bumpMap: maps.hullBump,
-    bumpScale: 0.01,
-    roughness: 0.28,
-    metalness: 0.86,
-  });
+  const kaptonGold = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      map: maps.kaptonColor,
+      bumpMap: maps.kaptonBump,
+      bumpScale: 0.032,
+      roughness: 0.22,
+      metalness: 0.94,
+    }),
+    'kaptonColor',
+    'kaptonBump'
+  );
+  const titanium = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      color: 0xd4d4d8,
+      bumpMap: maps.hullBump,
+      bumpScale: 0.01,
+      roughness: 0.28,
+      metalness: 0.86,
+    }),
+    undefined,
+    'hullBump'
+  );
   const whiteRadiator = new THREE.MeshStandardMaterial({
     color: 0xf1f5f9,
     roughness: 0.35,
     metalness: 0.15,
   });
-  const carbon = new THREE.MeshStandardMaterial({
-    color: 0x18181b,
-    bumpMap: maps.hullBump,
-    bumpScale: 0.012,
-    roughness: 0.36,
-    metalness: 0.72,
-  });
+  const carbon = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      color: 0x18181b,
+      bumpMap: maps.hullBump,
+      bumpScale: 0.012,
+      roughness: 0.36,
+      metalness: 0.72,
+    }),
+    undefined,
+    'hullBump'
+  );
   const copper = new THREE.MeshStandardMaterial({
     color: 0xb45309,
     roughness: 0.24,
@@ -274,13 +314,17 @@ function buildIsroSatellite(
     roughness: 0.34,
     metalness: 0.45,
   });
-  const solarMat = new THREE.MeshStandardMaterial({
-    map: maps.solarMap,
-    bumpMap: maps.solarBump,
-    bumpScale: 0.016,
-    roughness: 0.22,
-    metalness: 0.62,
-  });
+  const solarMat = bindMaterialToPbrMaps(
+    new THREE.MeshStandardMaterial({
+      map: maps.solarMap,
+      bumpMap: maps.solarBump,
+      bumpScale: 0.016,
+      roughness: 0.22,
+      metalness: 0.62,
+    }),
+    'solarMap',
+    'solarBump'
+  );
 
   // --- PART 1: Bus Core & Propulsion Module ---
   const p1 = new THREE.Group();

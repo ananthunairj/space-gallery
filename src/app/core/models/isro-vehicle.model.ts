@@ -24,6 +24,7 @@ export interface IsroVehicleSpec {
   category: 'Launch Vehicle' | 'ISRO Satellite';
   noradId?: string;
   subtitle: string;
+  thumbnailImageUrl?: string;
   referenceImageUrl: string;
   referenceCaption: string;
   summarySpecs: IsroPartSpecItem[];

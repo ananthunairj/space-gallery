@@ -15,14 +15,14 @@ import {
   ViewChild,
 } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
-import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type * as THREE from 'three';
+import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   IsroVehiclePartSpec,
   IsroVehicleSpec,
 } from '../../../core/models/isro-vehicle.model';
-import { BuiltVehiclePart, buildVehicleThreeParts } from './vehicle-mesh-builder';
+import type { BuiltVehiclePart } from './vehicle-mesh-builder';
+import type { VehiclePbrBitmaps, VehicleViewerRuntime } from './vehicle-viewer-runtime';
 
 interface ProjectedPartLabel {
   partNumber: 1 | 2 | 3;
@@ -452,8 +452,15 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
   readonly projectedLabels = signal<ProjectedPartLabel[]>([]);
 
   private readonly isBrowser: boolean;
+  private isDestroyed = false;
+  private runtime?: VehicleViewerRuntime;
+  private three?: typeof THREE;
   private renderer?: THREE.WebGLRenderer;
   private envRenderTarget?: THREE.WebGLRenderTarget;
+  private envIdleTimer?: ReturnType<typeof setTimeout>;
+  private textureWorker?: Worker;
+  private pendingBitmaps?: VehiclePbrBitmaps;
+  private needsFallbackTextures = false;
   private scene?: THREE.Scene;
   private camera?: THREE.PerspectiveCamera;
   private controls?: OrbitControls;
@@ -463,16 +470,16 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
   private allHitMeshes: THREE.Mesh[] = [];
   private readonly extraTextures: THREE.Texture[] = [];
 
-  private readonly raycaster = new THREE.Raycaster();
-  private readonly pointerNdc = new THREE.Vector2();
-  private readonly dragPlane = new THREE.Plane();
-  private readonly dragHitPoint = new THREE.Vector3();
-  private readonly dragPrevHit = new THREE.Vector3();
-  private readonly _projVec = new THREE.Vector3();
-  private readonly _camUp = new THREE.Vector3();
-  private readonly _camRight = new THREE.Vector3();
-  private readonly _offsetVec = new THREE.Vector3();
-  private readonly _lastCamPos = new THREE.Vector3(999, 999, 999);
+  private raycaster!: THREE.Raycaster;
+  private pointerNdc!: THREE.Vector2;
+  private dragPlane!: THREE.Plane;
+  private dragHitPoint!: THREE.Vector3;
+  private dragPrevHit!: THREE.Vector3;
+  private _projVec!: THREE.Vector3;
+  private _camUp!: THREE.Vector3;
+  private _camRight!: THREE.Vector3;
+  private _offsetVec!: THREE.Vector3;
+  private _lastCamPos!: THREE.Vector3;
 
   private pointerDownPos = { x: 0, y: 0 };
   private pointerPrevPos = { x: 0, y: 0 };
@@ -500,12 +507,39 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     if (!this.isBrowser) return;
 
     this._ngZone.runOutsideAngular(() => {
+      // Yield first paint so LCP (p.dossier-sub) commits before fetching Three.js chunk or spawning workers
       this.initFrameId = requestAnimationFrame(() => {
         this.initFrameId = undefined;
-        this.initScene();
-        this.loadVehicleIntoScene();
-        this.bindPointerEvents();
-        this.requestFrames(12);
+        if (this.isDestroyed) return;
+
+        this.startTextureWorker();
+
+        void import('./vehicle-viewer-runtime')
+          .then((rt) => {
+            if (this.isDestroyed) return;
+            this.runtime = rt;
+            this.three = rt.THREE;
+
+            if (this.pendingBitmaps) {
+              rt.hydrateVehiclePbrFromBitmaps(this.pendingBitmaps);
+              this.pendingBitmaps = undefined;
+            } else if (this.needsFallbackTextures) {
+              this.needsFallbackTextures = false;
+              rt.paintVehiclePbrFallback();
+            }
+
+            this.initScene(rt);
+            this.loadVehicleIntoScene();
+            this.bindPointerEvents();
+            this.requestFrames(12);
+          })
+          .catch(() => {
+            this.cleanupTextureWorker();
+            if (this.pendingBitmaps) {
+              Object.values(this.pendingBitmaps).forEach((b) => b.close());
+              this.pendingBitmaps = undefined;
+            }
+          });
       });
     });
   }
@@ -530,7 +564,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
         this.isSeparated.set(true);
         if (this.axisGuideLine) this.axisGuideLine.visible = true;
       }
-      this._lastCamPos.set(999, 999, 999);
+      this._lastCamPos?.set(999, 999, 999);
       this.requestFrames(45);
     }
   }
@@ -552,7 +586,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
         part.group.rotation.set(0, 0, 0);
       }
     }
-    this._lastCamPos.set(999, 999, 999);
+    this._lastCamPos?.set(999, 999, 999);
     this.requestFrames(50);
   }
 
@@ -563,7 +597,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
       const target = this.isSeparated() ? part.explodedPos : part.assembledPos;
       part.group.position.copy(target);
     }
-    this._lastCamPos.set(999, 999, 999);
+    this._lastCamPos?.set(999, 999, 999);
     this.requestFrames(10);
   }
 
@@ -577,9 +611,9 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
   }
 
   zoomStep(factor: number): void {
-    if (!this.camera || !this.controls) return;
+    if (!this.three || !this.camera || !this.controls) return;
     this._offsetVec.copy(this.camera.position).sub(this.controls.target);
-    const nextLength = THREE.MathUtils.clamp(
+    const nextLength = this.three.MathUtils.clamp(
       this._offsetVec.length() * factor,
       this.controls.minDistance,
       this.controls.maxDistance
@@ -622,16 +656,92 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.partSelected.emit(spec);
   }
 
-  private initScene(): void {
+  private startTextureWorker(): void {
+    if (typeof Worker === 'undefined') {
+      this.needsFallbackTextures = true;
+      return;
+    }
+
+    try {
+      const worker = new Worker(new URL('../workers/vehicle-textures.worker', import.meta.url), {
+        type: 'module',
+      });
+      this.textureWorker = worker;
+
+      worker.onmessage = (
+        event: MessageEvent<{ supported: boolean; bitmaps?: VehiclePbrBitmaps }>
+      ) => {
+        const { supported, bitmaps } = event.data ?? { supported: false };
+        this.cleanupTextureWorker();
+
+        if (this.isDestroyed) {
+          if (bitmaps) {
+            Object.values(bitmaps).forEach((b) => b.close());
+          }
+          return;
+        }
+
+        if (supported && bitmaps) {
+          if (this.runtime) {
+            this.runtime.hydrateVehiclePbrFromBitmaps(bitmaps);
+            this.requestFrames(4);
+          } else {
+            this.pendingBitmaps = bitmaps;
+          }
+        } else if (this.runtime) {
+          this.runtime.paintVehiclePbrFallback();
+          this.requestFrames(4);
+        } else {
+          this.needsFallbackTextures = true;
+        }
+      };
+
+      worker.onerror = () => {
+        this.cleanupTextureWorker();
+        if (this.isDestroyed) return;
+        if (this.runtime) {
+          this.runtime.paintVehiclePbrFallback();
+          this.requestFrames(4);
+        } else {
+          this.needsFallbackTextures = true;
+        }
+      };
+
+      worker.postMessage('generate');
+    } catch {
+      this.needsFallbackTextures = true;
+    }
+  }
+
+  private cleanupTextureWorker(): void {
+    if (this.textureWorker) {
+      this.textureWorker.terminate();
+      this.textureWorker = undefined;
+    }
+  }
+
+  private initScene(rt: VehicleViewerRuntime): void {
+    const T = rt.THREE;
     const container = this.containerRef.nativeElement;
     const width = container.clientWidth || 780;
     const height = container.clientHeight || 560;
 
-    this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 150);
+    this.raycaster = new T.Raycaster();
+    this.pointerNdc = new T.Vector2();
+    this.dragPlane = new T.Plane();
+    this.dragHitPoint = new T.Vector3();
+    this.dragPrevHit = new T.Vector3();
+    this._projVec = new T.Vector3();
+    this._camUp = new T.Vector3();
+    this._camRight = new T.Vector3();
+    this._offsetVec = new T.Vector3();
+    this._lastCamPos = new T.Vector3(999, 999, 999);
+
+    this.scene = new T.Scene();
+    this.camera = new T.PerspectiveCamera(42, width / height, 0.1, 150);
     this.camera.position.set(3.8, 1.45, 4.6);
 
-    this.renderer = new THREE.WebGLRenderer({
+    this.renderer = new T.WebGLRenderer({
       antialias: true,
       alpha: true,
       preserveDrawingBuffer: true,
@@ -639,19 +749,25 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = T.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
-    this.scene.environment = this.envRenderTarget.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    // Defer PMREM environment convolution off Frame 1 so initial vehicle render avoids GPU/CPU spike
+    this.envIdleTimer = setTimeout(() => {
+      this.envIdleTimer = undefined;
+      if (this.isDestroyed || !this.renderer || !this.scene) return;
+      const pmrem = new T.PMREMGenerator(this.renderer);
+      const roomEnv = new rt.RoomEnvironment();
+      this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+      this.scene.environment = this.envRenderTarget.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+      this.requestFrames(4);
+    }, 80);
 
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls = new rt.OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.06;
     this.controls.screenSpacePanning = true;
@@ -659,29 +775,29 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     this.controls.maxDistance = 28;
     this.controls.addEventListener('change', () => this.requestFrames(16));
 
-    const ambient = new THREE.AmbientLight(0xd4d4d8, 0.85);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
+    const ambient = new T.AmbientLight(0xd4d4d8, 0.85);
+    const keyLight = new T.DirectionalLight(0xffffff, 2.4);
     keyLight.position.set(5, 7, 6);
-    const rimLight = new THREE.DirectionalLight(0xf59e0b, 0.9);
+    const rimLight = new T.DirectionalLight(0xf59e0b, 0.9);
     rimLight.position.set(-5, -2, -4);
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.7);
+    const fillLight = new T.DirectionalLight(0x93c5fd, 0.7);
     fillLight.position.set(-4, 3, 5);
     this.scene.add(ambient, keyLight, rimLight, fillLight);
 
-    const grid = new THREE.GridHelper(16, 28, 0x27272a, 0x16181f);
+    const grid = new T.GridHelper(16, 28, 0x27272a, 0x16181f);
     grid.position.y = -3.1;
     this.scene.add(grid);
 
-    this.vehicleRoot = new THREE.Group();
+    this.vehicleRoot = new T.Group();
     this.scene.add(this.vehicleRoot);
 
-    const guideGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, -2.5, 0),
-      new THREE.Vector3(0, 2.7, 0),
+    const guideGeo = new T.BufferGeometry().setFromPoints([
+      new T.Vector3(0, -2.5, 0),
+      new T.Vector3(0, 2.7, 0),
     ]);
-    this.axisGuideLine = new THREE.Line(
+    this.axisGuideLine = new T.Line(
       guideGeo,
-      new THREE.LineBasicMaterial({ color: 0x52525b, transparent: true, opacity: 0.45 })
+      new T.LineBasicMaterial({ color: 0x52525b, transparent: true, opacity: 0.45 })
     );
     this.axisGuideLine.visible = false;
     this.vehicleRoot.add(this.axisGuideLine);
@@ -698,13 +814,15 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
   }
 
   private loadVehicleIntoScene(): void {
-    if (!this.vehicleRoot || !this.camera || !this.controls) return;
+    const rt = this.runtime;
+    const T = this.three;
+    if (!rt || !T || !this.vehicleRoot || !this.camera || !this.controls) return;
 
     const disposedMaterials = new Set<THREE.Material>();
     for (const part of this.builtParts) {
       this.vehicleRoot.remove(part.group);
       part.group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
+        if (obj instanceof T.Mesh) {
           obj.geometry.dispose();
           if (Array.isArray(obj.material)) {
             obj.material.forEach((m) => disposedMaterials.add(m));
@@ -715,10 +833,11 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
       });
     }
     for (const mat of disposedMaterials) {
+      rt.untrackPbrMaterial(mat);
       mat.dispose();
     }
 
-    this.builtParts = buildVehicleThreeParts(this.vehicle.id, this.extraTextures);
+    this.builtParts = rt.buildVehicleThreeParts(this.vehicle.id, this.extraTextures);
     this.allHitMeshes = [];
 
     for (const part of this.builtParts) {
@@ -744,7 +863,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
       this.pointerPrevPos = { x: e.clientX, y: e.clientY };
 
-      if (this.isSeparated() && this.camera) {
+      if (this.isSeparated() && this.camera && this.three) {
         this.raycaster.setFromCamera(this.pointerNdc, this.camera);
         const hits = this.raycaster.intersectObjects(this.allHitMeshes, false);
         if (hits.length > 0) {
@@ -760,7 +879,7 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
               // Ignore if capture is unsupported
             }
 
-            const camDir = new THREE.Vector3();
+            const camDir = new this.three.Vector3();
             this.camera.getWorldDirection(camDir);
             this.dragPlane.setFromNormalAndCoplanarPoint(camDir, hits[0].point);
             this.dragPrevHit.copy(hits[0].point);
@@ -946,6 +1065,17 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
   }
 
   ngOnDestroy(): void {
+    this.isDestroyed = true;
+    this.cleanupTextureWorker();
+
+    if (this.pendingBitmaps) {
+      Object.values(this.pendingBitmaps).forEach((b) => b.close());
+      this.pendingBitmaps = undefined;
+    }
+    if (this.envIdleTimer !== undefined) {
+      clearTimeout(this.envIdleTimer);
+      this.envIdleTimer = undefined;
+    }
     if (this.initFrameId !== undefined) {
       cancelAnimationFrame(this.initFrameId);
     }
@@ -968,16 +1098,24 @@ export class Vehicle3dViewerComponent implements AfterViewInit, OnChanges, OnDes
     for (const tex of this.extraTextures) {
       tex.dispose();
     }
-    this.scene?.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
-        obj.geometry.dispose();
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material.dispose();
+    const T = this.three;
+    const rt = this.runtime;
+    if (T) {
+      this.scene?.traverse((obj) => {
+        if (obj instanceof T.Mesh || obj instanceof T.Line) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => {
+              rt?.untrackPbrMaterial(m);
+              m.dispose();
+            });
+          } else {
+            rt?.untrackPbrMaterial(obj.material);
+            obj.material.dispose();
+          }
         }
-      }
-    });
+      });
+    }
     this.renderer?.dispose();
   }
 }

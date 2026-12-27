@@ -5,10 +5,19 @@
   <title>Space Gallery</title>
   <base href="/">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="preload" href="/assets/fonts/Wistania.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="preload" href="/assets/fonts/orbitron.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" as="image" href="/assets/textures/earth_day_4096.jpg">
-  <link rel="preload" as="image" href="/assets/textures/earth_night_4096.jpg">
+  <script>
+    if (location.pathname === '/' || location.pathname === '') {
+      ['earth_day_1024.jpg', 'earth_night_1024.jpg'].forEach(function (f) {
+        var l = document.createElement('link');
+        l.rel = 'preload';
+        l.as = 'image';
+        l.crossOrigin = 'anonymous';
+        l.href = '/assets/textures/' + f;
+        document.head.appendChild(l);
+      });
+    }
+  </script>
   <link rel="icon" type="image/png" sizes="256x256" href="assets/favicon.png?v=5">
   <link rel="icon" type="image/x-icon" href="favicon.ico?v=5">
 </head>

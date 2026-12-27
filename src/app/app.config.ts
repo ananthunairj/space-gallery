@@ -6,13 +6,32 @@ import { routes } from './app.routes';
 import { provideClientHydration } from '@angular/platform-browser';
 import { AuthInterceptor } from './core/interceptors/auth.interceptor';
 
+interface NetworkInfo {
+  saveData?: boolean;
+  effectiveType?: string;
+  downlink?: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class DelayedPreloadStrategy implements PreloadingStrategy {
   preload(route: Route, load: () => Observable<unknown>): Observable<unknown> {
     if (typeof window === 'undefined') {
       return of(null);
     }
-    return timer(2500).pipe(switchMap(() => load()));
+
+    const conn = (navigator as Navigator & { connection?: NetworkInfo }).connection;
+    if (
+      conn &&
+      (conn.saveData ||
+        conn.effectiveType === 'slow-2g' ||
+        conn.effectiveType === '2g' ||
+        conn.effectiveType === '3g' ||
+        (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.5))
+    ) {
+      return of(null);
+    }
+
+    return timer(5000).pipe(switchMap(() => load()));
   }
 }
 

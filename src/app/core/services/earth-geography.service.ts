@@ -11,6 +11,7 @@ import {
   RealTimeWeatherTelemetry,
 } from '../models/earth-geo.model';
 import { CartesianPoint, latLonToCartesian } from '../helpers/geo-math.helper';
+import { resolveAssetUrl } from '../helpers/cdn-asset.helper';
 
 interface OpenMeteoCurrentResponse {
   timezone_abbreviation?: string;
@@ -63,7 +64,7 @@ const CENTROID_OVERRIDES: Record<string, [number, number]> = {
   providedIn: 'root',
 })
 export class EarthGeographyService {
-  private readonly countriesUrl = 'assets/geo/countries-50m.json';
+  private readonly countriesUrl = resolveAssetUrl('assets/geo/countries-50m.json');
   private readonly openMeteoUrl = 'https://api.open-meteo.com/v1/forecast';
   private countriesCache$?: Observable<CountryGeoRecord[]>;
 

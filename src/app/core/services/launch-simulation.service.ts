@@ -85,6 +85,11 @@ export class LaunchSimulationService implements OnDestroy {
   readonly serviceOnline = signal<boolean | null>(null);
   private warmedUp = false;
   private keepAliveSub?: Subscription;
+  private healthProbeSub?: Subscription;
+  private recoveryTimer?: ReturnType<typeof setTimeout>;
+  private recoveryAttempts = 0;
+  private readonly maxRecoveryAttempts = 3;
+  private readonly recoveryDelayMs = 15 * 1000;
   private readonly keepAliveIntervalMs = 13 * 60 * 1000;
 
   constructor(
@@ -94,6 +99,11 @@ export class LaunchSimulationService implements OnDestroy {
 
   ngOnDestroy(): void {
     this.keepAliveSub?.unsubscribe();
+    this.healthProbeSub?.unsubscribe();
+    if (this.recoveryTimer) {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+    }
   }
 
   warmUp(): void {
@@ -109,17 +119,48 @@ export class LaunchSimulationService implements OnDestroy {
   }
 
   private pingHealth(): void {
-    this.http
+    if (!isPlatformBrowser(this.platformId)) {
+      return;
+    }
+
+    this.healthProbeSub?.unsubscribe();
+    if (this.recoveryTimer) {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+    }
+
+    if (this.serviceOnline() === false) {
+      this.serviceOnline.set(null);
+    }
+
+    this.healthProbeSub = this.http
       .get(`${environment.api.goServiceHttpUrl}/health`)
       .pipe(
-        timeout(45000),
-        tap(() => this.serviceOnline.set(true)),
+        timeout(65000),
+        tap(() => {
+          this.recoveryAttempts = 0;
+          this.serviceOnline.set(true);
+        }),
         catchError(() => {
           this.serviceOnline.set(false);
+          this.scheduleRecoveryPing();
           return of(null);
         })
       )
       .subscribe();
+  }
+
+  private scheduleRecoveryPing(): void {
+    if (this.recoveryAttempts >= this.maxRecoveryAttempts || this.recoveryTimer) {
+      return;
+    }
+    this.recoveryAttempts++;
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      if (this.serviceOnline() !== true && !document.hidden) {
+        this.pingHealth();
+      }
+    }, this.recoveryDelayMs);
   }
 
   fetchVehicles(): Observable<LaunchVehicleConfig[]> {
@@ -127,11 +168,18 @@ export class LaunchSimulationService implements OnDestroy {
       return of(FALLBACK_VEHICLES);
     }
 
+    if (this.serviceOnline() === false) {
+      this.serviceOnline.set(null);
+    }
+
     return this.http
       .get<LaunchVehicleConfig[]>(`${environment.api.goServiceHttpUrl}/vehicles`)
       .pipe(
-        timeout(45000),
-        tap(() => this.serviceOnline.set(true)),
+        timeout(65000),
+        tap(() => {
+          this.recoveryAttempts = 0;
+          this.serviceOnline.set(true);
+        }),
         catchError(() => {
           this.serviceOnline.set(false);
           return of(FALLBACK_VEHICLES);

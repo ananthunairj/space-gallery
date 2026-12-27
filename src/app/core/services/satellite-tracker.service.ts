@@ -145,6 +145,15 @@ export class SatelliteTrackerService {
 
   constructor(private _http: HttpClient) {}
 
+  getSatelliteCount(): number {
+    return CURATED_SATELLITES.length;
+  }
+
+  getCuratedTleByNorad(noradId: string): { tle1: string; tle2: string } | null {
+    const entry = CURATED_SATELLITES.find((s) => s.noradId === noradId);
+    return entry ? { tle1: entry.tle1, tle2: entry.tle2 } : null;
+  }
+
   getInitialSatellites(): SatelliteLiveState[] {
     return CURATED_SATELLITES.map((entry) => this.buildState(entry));
   }

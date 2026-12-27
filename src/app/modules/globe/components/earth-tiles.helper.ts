@@ -12,7 +12,7 @@ interface TileEntry {
   lastUsedMs: number;
 }
 
-const MAX_CACHED_TILES = 30;
+const MAX_CACHED_TILES = 84;
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
 const MAX_MERCATOR_LAT = 85.05112878;
@@ -120,21 +120,23 @@ export class EarthTileOverlay {
     const camDist = camera.position.length();
     const targetZoom = this.pickZoomLevel(camDist);
     const layerOpacity =
-      targetZoom > 0 ? THREE.MathUtils.clamp((2.85 - camDist) / 0.42, 0, 0.96) : 0;
+      targetZoom > 0 ? THREE.MathUtils.clamp((2.82 - camDist) / 0.35, 0, 1.0) : 0;
 
     // Fade existing tiles smoothly toward active zoom level and sun direction
     for (const entry of this.tiles.values()) {
       entry.material.uniforms['uSunDirection'].value.copy(sunDir);
       if (entry.loaded) {
-        const zoomMatch = entry.z === targetZoom || (entry.z === targetZoom - 1 && targetZoom > 4);
+        const zoomMatch =
+          entry.z === targetZoom ||
+          (entry.z >= 4 && entry.z < targetZoom && entry.z >= targetZoom - 2);
         const goal = zoomMatch ? layerOpacity : 0;
         const cur = entry.material.uniforms['uOpacity'].value as number;
-        entry.material.uniforms['uOpacity'].value = cur + (goal - cur) * 0.14;
+        entry.material.uniforms['uOpacity'].value = cur + (goal - cur) * 0.24;
       }
       entry.mesh.visible = (entry.material.uniforms['uOpacity'].value as number) > 0.01;
     }
 
-    if (targetZoom === 0 || nowMs - this.lastUpdateMs < 180) {
+    if (targetZoom === 0 || nowMs - this.lastUpdateMs < 110) {
       return;
     }
     this.lastUpdateMs = nowMs;
@@ -147,21 +149,27 @@ export class EarthTileOverlay {
     );
     const centerTile = lonLatToTileXY(lonDeg, latDeg, targetZoom);
     const n = 1 << targetZoom;
-    const rad = targetZoom >= 6 ? 1 : 1;
+    const rad = 2;
 
+    const offsets: Array<{ dx: number; dy: number; distSq: number }> = [];
     for (let dy = -rad; dy <= rad; dy++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        offsets.push({ dx, dy, distSq: dx * dx + dy * dy });
+      }
+    }
+    offsets.sort((a, b) => a.distSq - b.distSq);
+
+    for (const { dx, dy } of offsets) {
       const ty = centerTile.y + dy;
       if (ty < 0 || ty >= n) continue;
 
-      for (let dx = -rad; dx <= rad; dx++) {
-        const tx = (((centerTile.x + dx) % n) + n) % n;
-        const key = `${targetZoom}/${tx}/${ty}`;
-        const existing = this.tiles.get(key);
-        if (existing) {
-          existing.lastUsedMs = nowMs;
-        } else {
-          this.requestTile(targetZoom, tx, ty, key, nowMs, sunDir);
-        }
+      const tx = (((centerTile.x + dx) % n) + n) % n;
+      const key = `${targetZoom}/${tx}/${ty}`;
+      const existing = this.tiles.get(key);
+      if (existing) {
+        existing.lastUsedMs = nowMs;
+      } else {
+        this.requestTile(targetZoom, tx, ty, key, nowMs, sunDir);
       }
     }
 
@@ -169,10 +177,13 @@ export class EarthTileOverlay {
   }
 
   private pickZoomLevel(camDist: number): number {
-    if (camDist < 1.56) return 7;
-    if (camDist < 1.80) return 6;
-    if (camDist < 2.25) return 5;
-    if (camDist < 2.80) return 4;
+    if (camDist < 1.455) return 10;
+    if (camDist < 1.50) return 9;
+    if (camDist < 1.58) return 8;
+    if (camDist < 1.72) return 7;
+    if (camDist < 1.95) return 6;
+    if (camDist < 2.30) return 5;
+    if (camDist < 2.78) return 4;
     return 0;
   }
 
@@ -186,7 +197,7 @@ export class EarthTileOverlay {
   ): void {
     const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`;
     // Stack finer zoom levels cleanly slightly above coarser levels
-    const patchRadius = this.baseRadius * (1.0005 + (z - 4) * 0.00018);
+    const patchRadius = this.baseRadius * (1.0005 + (z - 4) * 0.00014);
 
     const texture = this.loader.load(
       url,
@@ -214,7 +225,7 @@ export class EarthTileOverlay {
     texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.magFilter = THREE.LinearFilter;
 
-    const geometry = buildSphericalMercatorPatch(z, tx, ty, patchRadius);
+    const geometry = buildSphericalMercatorPatch(z, tx, ty, patchRadius, z <= 5 ? 14 : 10);
     const material = new THREE.ShaderMaterial({
       uniforms: {
         uTileMap: { value: texture },

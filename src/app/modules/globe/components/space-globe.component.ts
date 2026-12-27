@@ -14,9 +14,9 @@ import {
 } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import * as satellite from 'satellite.js';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SatelliteAgency, SatelliteLiveState } from '../../../core/models/satellite.model';
 import {
   CountryGeoRecord,
@@ -30,14 +30,32 @@ import {
   formatLatLon,
   latLonToCartesian,
 } from '../../../core/helpers/geo-math.helper';
+import { resolveAssetUrl } from '../../../core/helpers/cdn-asset.helper';
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
   ATMOSPHERE_VERTEX_SHADER,
+  EARTH_CLOUD_FRAGMENT_SHADER,
+  EARTH_CLOUD_VERTEX_SHADER,
   EARTH_DAY_NIGHT_FRAGMENT_SHADER,
   EARTH_DAY_NIGHT_VERTEX_SHADER,
 } from './earth-shaders';
-import { createSatelliteMesh } from './satellite-mesh.helper';
-import { EarthTileOverlay } from './earth-tiles.helper';
+import type { EarthTileOverlay } from './earth-tiles.helper';
+import type { GlobeRuntime } from './globe-runtime';
+
+interface NetworkConnectionInfo {
+  saveData?: boolean;
+  effectiveType?: string;
+  downlink?: number;
+}
+
+interface ParallelDetailImages {
+  dayHi: HTMLImageElement | null;
+  nightHi: HTMLImageElement | null;
+  normal: HTMLImageElement | null;
+  specular: HTMLImageElement | null;
+  clouds: HTMLImageElement | null;
+  mainRes: string;
+}
 
 interface SatelliteSceneNode {
   state: SatelliteLiveState;
@@ -134,6 +152,20 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
       [class.hovering-sat]="hoveredSat() !== null"
       aria-label="Interactive 3D Earth globe with real-time day/night illumination, country borders, and satellites"
     >
+      @if (webglUnavailable()) {
+        <div class="globe-fallback" role="alert">
+          <p class="fallback-title">3D WebGL Globe Unavailable</p>
+          <p class="fallback-sub">
+            Hardware acceleration or WebGL is disabled on this browser. Enable WebGL or reload to view the 3D globe.
+          </p>
+        </div>
+      } @else if (!canvasReady()) {
+        <div class="globe-loading-chip" aria-live="polite">
+          <span class="boot-spinner"></span>
+          <span>Loading Home...</span>
+        </div>
+      }
+
       <div class="globe-top-hud">
         <div class="hud-left-controls">
           <div class="hud-pills">
@@ -364,6 +396,70 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
 
       .globe-shell.hovering-sat {
         cursor: pointer;
+      }
+
+      .globe-loading-chip {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        z-index: 5;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.55rem;
+        padding: 0.48rem 0.95rem;
+        border-radius: 999px;
+        background: rgba(11, 13, 18, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(12px);
+        color: #d4d4d8;
+        font-size: 0.76rem;
+        font-weight: 500;
+        pointer-events: none;
+      }
+
+      .globe-fallback {
+        position: absolute;
+        inset: 0;
+        z-index: 5;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.65rem;
+        padding: 1.5rem;
+        text-align: center;
+        background: radial-gradient(circle at 50% 45%, #111624 0%, #050608 75%);
+      }
+
+      .boot-spinner {
+        width: 13px;
+        height: 13px;
+        border-radius: 50%;
+        border: 2px solid rgba(56, 189, 248, 0.25);
+        border-top-color: #38bdf8;
+        animation: bootSpin 0.85s linear infinite;
+      }
+
+      .fallback-title {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 600;
+        color: #f4f4f5;
+      }
+
+      .fallback-sub {
+        margin: 0;
+        max-width: 320px;
+        font-size: 0.8rem;
+        line-height: 1.45;
+        color: #a1a1aa;
+      }
+
+      @keyframes bootSpin {
+        to {
+          transform: rotate(360deg);
+        }
       }
 
       .globe-top-hud {
@@ -907,15 +1003,19 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   readonly countryDropdownOpen = signal<boolean>(false);
   readonly agencyFilter = signal<AgencyFilter>('ALL');
   readonly timeScale = signal<number>(1);
-  readonly totalCount = signal<number>(0);
+  readonly totalCount = signal<number>(this._satTracker.getSatelliteCount());
   readonly utcClockLabel = signal<string>('');
   readonly subsolarLabel = signal<string>('');
+  readonly canvasReady = signal<boolean>(false);
+  readonly webglUnavailable = signal<boolean>(false);
 
   countryQuery = '';
 
   private readonly earthRadius = 1.35;
   private readonly isBrowser: boolean;
 
+  private three?: typeof THREE;
+  private runtime?: GlobeRuntime;
   private renderer?: THREE.WebGLRenderer;
   private scene?: THREE.Scene;
   private camera?: THREE.PerspectiveCamera;
@@ -923,13 +1023,16 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   private earthMesh?: THREE.Mesh;
   private earthShaderMat?: THREE.ShaderMaterial;
   private atmosphereMat?: THREE.ShaderMaterial;
+  private cloudShaderMat?: THREE.ShaderMaterial;
   private cloudsMesh?: THREE.Mesh;
   private tileOverlay?: EarthTileOverlay;
   private terminatorRing?: THREE.LineLoop;
   private subsolarBeacon?: THREE.Mesh;
   private starsPoints?: THREE.Points;
   private borderMat?: THREE.LineBasicMaterial;
-  private readonly texturesToDispose: THREE.Texture[] = [];
+  private readonly texturesToDispose = new Set<THREE.Texture>();
+  private dayTextureTier = 0;
+  private nightTextureTier = 0;
 
   private countries: CountryGeoRecord[] = [];
   private satNodes: SatelliteSceneNode[] = [];
@@ -939,20 +1042,20 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   private pinnedLocation: GlobeLocationInfo | null = null;
   private lastHoverLocKey = '';
 
-  private readonly raycaster = new THREE.Raycaster();
-  private readonly pointerNdc = new THREE.Vector2(-99, -99);
+  private raycaster?: THREE.Raycaster;
+  private pointerNdc?: THREE.Vector2;
   private pointerPx = { x: 0, y: 0 };
   private pointerDownPx = { x: 0, y: 0 };
   private isPointerInside = false;
   private pointerDirty = false;
 
-  // Reusable scratch objects to prevent per-frame GC allocations
-  private readonly _sunVec = new THREE.Vector3();
-  private readonly _camDir = new THREE.Vector3();
-  private readonly _labelVec = new THREE.Vector3();
-  private readonly _zAxis = new THREE.Vector3(0, 0, 1);
-  private readonly _terminatorQuat = new THREE.Quaternion();
-  private readonly _lastLabelCamPos = new THREE.Vector3(999, 999, 999);
+  // Reusable scratch objects initialized lazily with Three.js runtime
+  private _sunVec?: THREE.Vector3;
+  private _camDir?: THREE.Vector3;
+  private _labelVec?: THREE.Vector3;
+  private _zAxis?: THREE.Vector3;
+  private _terminatorQuat?: THREE.Quaternion;
+  private _lastLabelCamPos?: THREE.Vector3;
 
   private simBaseWallMs = Date.now();
   private simBaseEpochMs = Date.now();
@@ -966,8 +1069,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   private animationFrameId?: number;
   private initFrameId?: number;
   private orbitBuildFrameId?: number;
-  private deferredAssetTimer?: ReturnType<typeof setTimeout>;
-  private geoTimer?: ReturnType<typeof setTimeout>;
+  private hudBootInterval?: ReturnType<typeof setInterval>;
+  private isMobileViewport = false;
   private orbitSegments = 64;
   private destroyed = false;
   private resizeObserver?: ResizeObserver;
@@ -996,46 +1099,138 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   ngAfterViewInit(): void {
     if (!this.isBrowser) return;
 
+    this.updateHudSolarSnapshot();
     this._ngZone.runOutsideAngular(() => {
-      this.initFrameId = requestAnimationFrame(() => {
-        this.initFrameId = undefined;
-        this.initScene();
-        this.initSatellites();
-        this.bindPointerEvents();
-        this.onVisibilityRef = () => {
-          if (document.hidden) {
-            if (this.animationFrameId !== undefined) {
-              cancelAnimationFrame(this.animationFrameId);
-              this.animationFrameId = undefined;
-            }
-          } else if (this.animationFrameId === undefined) {
-            this.animationFrameId = requestAnimationFrame(this.animate);
+      this.hudBootInterval = setInterval(() => {
+        if (this.destroyed || this.canvasReady()) {
+          if (this.hudBootInterval) {
+            clearInterval(this.hudBootInterval);
+            this.hudBootInterval = undefined;
           }
-        };
-        document.addEventListener('visibilitychange', this.onVisibilityRef);
-        if (!document.hidden) {
-          this.animate();
+          return;
+        }
+        this._ngZone.run(() => this.updateHudSolarSnapshot());
+      }, 1000);
+    });
+
+    // Launch runtime JS and fast 1024 base textures in parallel across the browser immediately
+    const runtimePromise = import('./globe-runtime');
+    const fastDayPromise = this.preloadImage(resolveAssetUrl('assets/textures/earth_day_1024.jpg'));
+    const fastNightPromise = this.preloadImage(resolveAssetUrl('assets/textures/earth_night_1024.jpg'));
+    const ultraConstrained = this.isUltraConstrainedNetwork();
+
+    // As soon as the tiny 1024 pair finishes, start all 4K/2K/cloud/geo downloads in parallel
+    let parallelDetailPromise: Promise<ParallelDetailImages> | null = null;
+    const ensureParallelDetail = (): Promise<ParallelDetailImages> => {
+      if (!parallelDetailPromise) {
+        const mainRes = ultraConstrained ? '2048' : '4096';
+        const surfRes = ultraConstrained ? '1024' : '2048';
+        const cloudRes = ultraConstrained ? '512' : '1024';
+        parallelDetailPromise = Promise.all([
+          this.preloadImage(resolveAssetUrl(`assets/textures/earth_day_${mainRes}.jpg`)),
+          this.preloadImage(resolveAssetUrl(`assets/textures/earth_night_${mainRes}.jpg`)),
+          this.preloadImage(resolveAssetUrl(`assets/textures/earth_normal_${surfRes}.jpg`)),
+          this.preloadImage(resolveAssetUrl(`assets/textures/earth_specular_${surfRes}.jpg`)),
+          this.preloadImage(resolveAssetUrl(`assets/textures/earth_clouds_${cloudRes}.png`)),
+        ]).then(([dayHi, nightHi, normal, specular, clouds]) => ({
+          dayHi,
+          nightHi,
+          normal,
+          specular,
+          clouds,
+          mainRes,
+        }));
+      }
+      return parallelDetailPromise;
+    };
+
+    Promise.all([fastDayPromise, fastNightPromise]).then(() => {
+      if (!this.destroyed) {
+        ensureParallelDetail();
+      }
+    });
+
+    runtimePromise
+      .then((rt) => {
+        if (this.destroyed) return;
+        this.runtime = rt;
+        this.three = rt.THREE;
+
+        this._ngZone.runOutsideAngular(() => {
+          this.initFrameId = requestAnimationFrame(() => {
+            this.initFrameId = undefined;
+            if (this.destroyed) return;
+
+            if (!this.initScene(rt)) {
+              return;
+            }
+            this.initSatellites(rt);
+            this.bindPointerEvents();
+            this.onVisibilityRef = () => {
+              if (document.hidden) {
+                if (this.animationFrameId !== undefined) {
+                  cancelAnimationFrame(this.animationFrameId);
+                  this.animationFrameId = undefined;
+                }
+              } else if (this.animationFrameId === undefined) {
+                this.animationFrameId = requestAnimationFrame(this.animate);
+              }
+            };
+            document.addEventListener('visibilitychange', this.onVisibilityRef);
+            if (!document.hidden) {
+              this.animate();
+            }
+
+            this.startParallelTexturePipeline(
+              rt,
+              fastDayPromise,
+              fastNightPromise,
+              ensureParallelDetail()
+            );
+            this.loadGeography(rt);
+            this.refreshLiveIssTle();
+          });
+        });
+      })
+      .catch(() => {
+        if (!this.destroyed) {
+          this.webglUnavailable.set(true);
         }
       });
-    });
+  }
 
-    this.geoTimer = setTimeout(() => {
-      if (!this.destroyed) {
-        this.loadGeography();
-      }
-    }, 350);
-
-    this._satTracker.refreshLiveIssTle().subscribe((tle) => {
-      if (!tle) return;
-      const issNode = this.satNodes.find((n) => n.state.entry.noradId === '25544');
-      if (!issNode) return;
-      issNode.state = this._satTracker.buildState({
-        ...issNode.state.entry,
-        tle1: tle.line1,
-        tle2: tle.line2,
-      });
-      this.rebuildOrbitLine(issNode, this.getSimulationDate());
+  private preloadImage(url: string): Promise<HTMLImageElement | null> {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (typeof img.decode === 'function') {
+          img.decode().then(() => resolve(img), () => resolve(img));
+        } else {
+          resolve(img);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = url;
     });
+  }
+
+  private updateHudSolarSnapshot(): void {
+    const simDate = this.getSimulationDate();
+    const sun = this._earthGeo.getSubsolarPoint(simDate);
+    this.utcClockLabel.set(simDate.toISOString().slice(11, 19) + ' UTC');
+    this.subsolarLabel.set(formatLatLon(sun.latDeg, sun.lonDeg, 1));
+  }
+
+  private getNetworkInfo(): NetworkConnectionInfo | undefined {
+    return (navigator as Navigator & { connection?: NetworkConnectionInfo }).connection;
+  }
+
+  private isUltraConstrainedNetwork(): boolean {
+    const conn = this.getNetworkInfo();
+    if (!conn) return false;
+    if (conn.saveData) return true;
+    return conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g';
   }
 
   setAgencyFilter(filter: AgencyFilter): void {
@@ -1099,7 +1294,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   flyToCountry(): void {
     this.countryDropdownOpen.set(false);
     const query = this.countryQuery.trim().toLowerCase();
-    if (!query || !this.camera || !this.controls) return;
+    if (!query || !this.camera || !this.controls || !this.three) return;
 
     const match =
       this.countries.find((c) => c.name.toLowerCase() === query) ??
@@ -1108,7 +1303,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     if (!match) return;
 
     const zoomDistance = match.areaScore > 250 ? 2.25 : 1.72;
-    this.cameraFlyTarget = new THREE.Vector3(
+    this.cameraFlyTarget = new this.three.Vector3(
       match.unitX * zoomDistance,
       match.unitY * zoomDistance,
       match.unitZ * zoomDistance
@@ -1143,10 +1338,32 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     return new Date(this.simBaseEpochMs + elapsedWall * this.timeScale());
   }
 
-  private initScene(): void {
+  private initScene(rt: GlobeRuntime): boolean {
+    const THREE = rt.THREE;
     const container = this.containerRef.nativeElement;
     const width = container.clientWidth || 900;
     const height = container.clientHeight || 640;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      this._ngZone.run(() => this.webglUnavailable.set(true));
+      return false;
+    }
+
+    this.raycaster = new THREE.Raycaster();
+    this.pointerNdc = new THREE.Vector2(-99, -99);
+    this._sunVec = new THREE.Vector3();
+    this._camDir = new THREE.Vector3();
+    this._labelVec = new THREE.Vector3();
+    this._zAxis = new THREE.Vector3(0, 0, 1);
+    this._terminatorQuat = new THREE.Quaternion();
+    this._lastLabelCamPos = new THREE.Vector3(999, 999, 999);
 
     const aspect = width / height;
     this.scene = new THREE.Scene();
@@ -1155,21 +1372,22 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     const initialDir = latLonToCartesian(20, 72, 1);
     this.camera.position.set(initialDir.x * 3.1, initialDir.y * 3.1, initialDir.z * 3.1);
 
-    const isMobile = width < 768;
-    this.orbitSegments = isMobile ? 48 : 64;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.isMobileViewport = width < 768;
+    this.orbitSegments = this.isMobileViewport ? 48 : 64;
+    this.renderer = renderer;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height);
+    this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls = new rt.OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
     this.controls.minDistance = 1.43;
     this.controls.maxDistance = aspect < 1 ? 8.5 : 6.5;
-    this.controls.zoomSpeed = isMobile ? 1.15 : 0.85;
+    this.controls.zoomSpeed = this.isMobileViewport ? 1.15 : 0.85;
     this.controls.rotateSpeed = 0.6;
     this.controls.autoRotate = this.autoRotate;
     this.controls.autoRotateSpeed = 0.25;
@@ -1183,36 +1401,25 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     satSunLight.position.copy(this._sunVec).multiplyScalar(12);
     this.scene.add(ambientLight, hemiLight, satSunLight);
 
-    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    const loader = new THREE.TextureLoader();
-
-    const loadTex = (path: string, srgb = false, onReady?: (t: THREE.Texture) => void): THREE.Texture => {
-      const tex = loader.load(path, (loaded) => onReady?.(loaded));
-      if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = maxAniso;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.magFilter = THREE.LinearFilter;
-      this.texturesToDispose.push(tex);
-      return tex;
-    };
+    const maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
 
     const makeSolidTex = (r: number, g: number, b: number): THREE.DataTexture => {
       const data = new Uint8Array([r, g, b, 255]);
       const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
       tex.needsUpdate = true;
-      this.texturesToDispose.push(tex);
+      this.texturesToDispose.add(tex);
       return tex;
     };
 
-    const dayMap = loadTex('assets/textures/earth_day_4096.jpg', true);
-    const nightMap = loadTex('assets/textures/earth_night_4096.jpg', true);
+    const dayPlaceholder = makeSolidTex(16, 48, 98);
+    const nightPlaceholder = makeSolidTex(6, 12, 24);
     const specularPlaceholder = makeSolidTex(0, 0, 0);
     const normalPlaceholder = makeSolidTex(128, 128, 255);
 
     this.earthShaderMat = new THREE.ShaderMaterial({
       uniforms: {
-        uDayMap: { value: dayMap },
-        uNightMap: { value: nightMap },
+        uDayMap: { value: dayPlaceholder },
+        uNightMap: { value: nightPlaceholder },
         uSpecularMap: { value: specularPlaceholder },
         uNormalMap: { value: normalPlaceholder },
         uSunDirection: { value: this._sunVec.clone() },
@@ -1221,15 +1428,15 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       fragmentShader: EARTH_DAY_NIGHT_FRAGMENT_SHADER,
     });
 
-    const earthSegs = isMobile ? 72 : 96;
-    const secondarySegs = isMobile ? 48 : 64;
+    const earthSegs = this.isMobileViewport ? 84 : 112;
+    const secondarySegs = this.isMobileViewport ? 48 : 64;
     this.earthMesh = new THREE.Mesh(
       new THREE.SphereGeometry(this.earthRadius, earthSegs, earthSegs),
       this.earthShaderMat
     );
     this.scene.add(this.earthMesh);
 
-    this.tileOverlay = new EarthTileOverlay(this.earthRadius, maxAniso);
+    this.tileOverlay = new rt.EarthTileOverlay(this.earthRadius, maxAniso);
     this.scene.add(this.tileOverlay.group);
 
     this.atmosphereMat = new THREE.ShaderMaterial({
@@ -1248,38 +1455,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       )
     );
 
-    // Defer secondary surface maps & cloud layer slightly so primary Earth paints immediately
-    this.deferredAssetTimer = setTimeout(() => {
-      if (this.destroyed || !this.scene || !this.earthShaderMat) return;
-
-      loadTex('assets/textures/earth_specular_2048.jpg', false, (loaded) => {
-        if (!this.destroyed && this.earthShaderMat) {
-          this.earthShaderMat.uniforms['uSpecularMap'].value = loaded;
-        }
-      });
-
-      loadTex('assets/textures/earth_normal_2048.jpg', false, (loaded) => {
-        if (!this.destroyed && this.earthShaderMat) {
-          this.earthShaderMat.uniforms['uNormalMap'].value = loaded;
-        }
-      });
-
-      loadTex('assets/textures/earth_clouds_1024.png', false, (cloudsMap) => {
-        if (this.destroyed || !this.scene) return;
-        this.cloudsMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(this.earthRadius * 1.008, secondarySegs, secondarySegs),
-          new THREE.MeshLambertMaterial({
-            map: cloudsMap,
-            transparent: true,
-            opacity: 0.34,
-            depthWrite: false,
-          })
-        );
-        this.scene.add(this.cloudsMesh);
-      });
-    }, 180);
-
-    this.terminatorRing = this.createTerminatorLine(this._sunVec);
+    this.terminatorRing = this.createTerminatorLine(THREE, this._sunVec);
     this.scene.add(this.terminatorRing);
 
     this.subsolarBeacon = new THREE.Mesh(
@@ -1289,17 +1465,186 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.subsolarBeacon.position.copy(this._sunVec).multiplyScalar(this.earthRadius * 1.015);
     this.scene.add(this.subsolarBeacon);
 
-    this.starsPoints = this.createStarfield();
+    this.starsPoints = this.createStarfield(THREE);
     this.scene.add(this.starsPoints);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
+    return true;
   }
 
-  private loadGeography(): void {
+  private markCanvasReady(): void {
+    if (this.destroyed || this.canvasReady()) return;
+    if (this.hudBootInterval) {
+      clearInterval(this.hudBootInterval);
+      this.hudBootInterval = undefined;
+    }
+    this._ngZone.run(() => this.canvasReady.set(true));
+  }
+
+  private createTextureFromImage(
+    rt: GlobeRuntime,
+    img: HTMLImageElement,
+    srgb: boolean,
+    maxAniso: number
+  ): THREE.Texture {
+    const THREE = rt.THREE;
+    const tex = new THREE.Texture(img);
+    if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAniso;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    this.texturesToDispose.add(tex);
+    return tex;
+  }
+
+  private swapEarthUniformTexture(
+    uniformKey: 'uDayMap' | 'uNightMap' | 'uSpecularMap' | 'uNormalMap',
+    nextTex: THREE.Texture
+  ): void {
+    if (!this.earthShaderMat || this.destroyed) {
+      nextTex.dispose();
+      this.texturesToDispose.delete(nextTex);
+      return;
+    }
+    const prevTex = this.earthShaderMat.uniforms[uniformKey].value as THREE.Texture | undefined;
+    this.earthShaderMat.uniforms[uniformKey].value = nextTex;
+    if (prevTex && prevTex !== nextTex) {
+      prevTex.dispose();
+      this.texturesToDispose.delete(prevTex);
+    }
+  }
+
+  private applyDayTexture(
+    rt: GlobeRuntime,
+    img: HTMLImageElement | null,
+    tier: number,
+    maxAniso: number
+  ): void {
+    if (!img || this.destroyed || tier <= this.dayTextureTier) return;
+    this.dayTextureTier = tier;
+    this.swapEarthUniformTexture('uDayMap', this.createTextureFromImage(rt, img, true, maxAniso));
+    requestAnimationFrame(() => this.markCanvasReady());
+  }
+
+  private applyNightTexture(
+    rt: GlobeRuntime,
+    img: HTMLImageElement | null,
+    tier: number,
+    maxAniso: number
+  ): void {
+    if (!img || this.destroyed || tier <= this.nightTextureTier) return;
+    this.nightTextureTier = tier;
+    this.swapEarthUniformTexture('uNightMap', this.createTextureFromImage(rt, img, true, maxAniso));
+  }
+
+  private startParallelTexturePipeline(
+    rt: GlobeRuntime,
+    fastDayPromise: Promise<HTMLImageElement | null>,
+    fastNightPromise: Promise<HTMLImageElement | null>,
+    parallelDetailPromise: Promise<ParallelDetailImages>
+  ): void {
+    if (!this.renderer || this.destroyed) return;
+    const THREE = rt.THREE;
+    const maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
+    const secondarySegs = this.isMobileViewport ? 48 : 64;
+    const maxTexSize = this.renderer.capabilities.maxTextureSize || 4096;
+
+    // Fallback safety timer in case external/slow textures delay Frame-1 reveal
+    const revealFallback = setTimeout(() => this.markCanvasReady(), 120);
+
+    // Decode micro day/night textures immediately if 1024 isn't cached yet
+    this.preloadImage(rt.EARTH_MICRO_DAY_URI).then((img) => {
+      clearTimeout(revealFallback);
+      this.applyDayTexture(rt, img, 1, Math.min(2, maxAniso));
+    });
+    this.preloadImage(rt.EARTH_MICRO_NIGHT_URI).then((img) => {
+      this.applyNightTexture(rt, img, 1, Math.min(2, maxAniso));
+    });
+
+    fastDayPromise.then((img) => {
+      clearTimeout(revealFallback);
+      this.applyDayTexture(rt, img, 2, maxAniso);
+    });
+    fastNightPromise.then((img) => {
+      this.applyNightTexture(rt, img, 2, maxAniso);
+    });
+
+    parallelDetailPromise.then(({ dayHi, nightHi, normal, specular, clouds, mainRes }) => {
+      if (this.destroyed || !this.scene || !this.renderer) return;
+
+      // Guard against GPUs with maxTextureSize < 4096 by falling back to 2048 if needed
+      if (mainRes === '4096' && maxTexSize < 4096) {
+        this.preloadImage(resolveAssetUrl('assets/textures/earth_day_2048.jpg')).then((img) =>
+          this.applyDayTexture(rt, img, 3, maxAniso)
+        );
+        this.preloadImage(resolveAssetUrl('assets/textures/earth_night_2048.jpg')).then((img) =>
+          this.applyNightTexture(rt, img, 3, maxAniso)
+        );
+      } else {
+        this.applyDayTexture(rt, dayHi, 3, maxAniso);
+        this.applyNightTexture(rt, nightHi, 3, maxAniso);
+      }
+
+      if (specular) {
+        this.swapEarthUniformTexture(
+          'uSpecularMap',
+          this.createTextureFromImage(rt, specular, false, maxAniso)
+        );
+      }
+      if (normal) {
+        this.swapEarthUniformTexture(
+          'uNormalMap',
+          this.createTextureFromImage(rt, normal, false, maxAniso)
+        );
+      }
+      if (clouds && !this.cloudsMesh) {
+        const cloudsMap = this.createTextureFromImage(rt, clouds, false, maxAniso);
+        this.cloudShaderMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uCloudMap: { value: cloudsMap },
+            uSunDirection: { value: (this._sunVec ?? new THREE.Vector3(1, 0, 0)).clone() },
+            uOpacity: { value: 0.36 },
+          },
+          vertexShader: EARTH_CLOUD_VERTEX_SHADER,
+          fragmentShader: EARTH_CLOUD_FRAGMENT_SHADER,
+          transparent: true,
+          depthWrite: false,
+        });
+        this.cloudsMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(this.earthRadius * 1.008, secondarySegs, secondarySegs),
+          this.cloudShaderMat
+        );
+        this.scene.add(this.cloudsMesh);
+      }
+    });
+  }
+
+  private refreshLiveIssTle(): void {
+    this._satTracker.refreshLiveIssTle().subscribe((tle) => {
+      if (!tle || this.destroyed) return;
+      const issNode = this.satNodes.find((n) => n.state.entry.noradId === '25544');
+      if (!issNode) return;
+      issNode.state = this._satTracker.buildState({
+        ...issNode.state.entry,
+        tle1: tle.line1,
+        tle2: tle.line2,
+      });
+      this.rebuildOrbitLine(issNode, this.getSimulationDate());
+    });
+  }
+
+  private loadGeography(rt: GlobeRuntime): void {
+    const THREE = rt.THREE;
     this._earthGeo.getCountries().subscribe((records) => {
+      if (this.destroyed) return;
       this.countries = records;
-      this.countryNames.set(records.map((r) => r.name).sort((a, b) => a.localeCompare(b)));
+      this._ngZone.run(() =>
+        this.countryNames.set(records.map((r) => r.name).sort((a, b) => a.localeCompare(b)))
+      );
 
       if (!this.scene || records.length === 0) return;
 
@@ -1315,12 +1660,13 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
         opacity: 0.28,
       });
       this.scene.add(new THREE.LineSegments(borderGeo, this.borderMat));
-      this._lastLabelCamPos.set(999, 999, 999);
+      this._lastLabelCamPos?.set(999, 999, 999);
     });
   }
 
-  private initSatellites(): void {
+  private initSatellites(rt: GlobeRuntime): void {
     if (!this.scene) return;
+    const THREE = rt.THREE;
 
     const states = this._satTracker.getInitialSatellites();
     this._ngZone.run(() => this.totalCount.set(states.length));
@@ -1328,7 +1674,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     const gmst = satellite.gstime(now);
 
     for (const state of states) {
-      const satGroup = createSatelliteMesh(
+      const satGroup = rt.createSatelliteMesh(
         state.entry.colorHex,
         state.entry.noradId,
         state.entry.orbitType
@@ -1374,7 +1720,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     });
   }
 
-  private createTerminatorLine(sunDir: THREE.Vector3): THREE.LineLoop {
+  private createTerminatorLine(THREE: typeof import('three'), sunDir: THREE.Vector3): THREE.LineLoop {
     const segments = 128;
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i < segments; i++) {
@@ -1394,8 +1740,10 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       opacity: 0.42,
     });
     const ring = new THREE.LineLoop(geo, mat);
-    this._terminatorQuat.setFromUnitVectors(this._zAxis, sunDir);
-    ring.quaternion.copy(this._terminatorQuat);
+    if (this._terminatorQuat && this._zAxis) {
+      this._terminatorQuat.setFromUnitVectors(this._zAxis, sunDir);
+      ring.quaternion.copy(this._terminatorQuat);
+    }
     return ring;
   }
 
@@ -1413,6 +1761,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   private rebuildOrbitLine(node: SatelliteSceneNode, simDate: Date): void {
+    if (!this.three) return;
+    const THREE = this.three;
     const pts = this._satTracker
       .computeOrbitPoints(node.state, simDate, this.earthRadius, this.orbitSegments)
       .map((p) => new THREE.Vector3(p.x, p.y, p.z));
@@ -1423,7 +1773,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     node.orbitLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
   }
 
-  private createStarfield(): THREE.Points {
+  private createStarfield(THREE: typeof import('three')): THREE.Points {
     const count = 900;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
@@ -1452,7 +1802,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     };
 
     this.onPointerMoveRef = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
+      if (e.pointerType === 'touch' || !this.pointerNdc) return;
       const rect = el.getBoundingClientRect();
       this.pointerPx = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1464,7 +1814,9 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.onPointerUpRef = (e: PointerEvent) => {
       const maxTapMove = e.pointerType === 'touch' ? 14 : 8;
       const moved = Math.hypot(e.clientX - this.pointerDownPx.x, e.clientY - this.pointerDownPx.y);
-      if (moved > maxTapMove || !this.camera || !this.earthMesh) return;
+      if (moved > maxTapMove || !this.camera || !this.earthMesh || !this.raycaster || !this.pointerNdc) {
+        return;
+      }
       if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
 
       const rect = el.getBoundingClientRect();
@@ -1527,8 +1879,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
     const simDate = this.getSimulationDate();
     const ptVec = latLonToCartesian(latDeg, lonDeg, 1);
-    const sunDot =
-      ptVec.x * this._sunVec.x + ptVec.y * this._sunVec.y + ptVec.z * this._sunVec.z;
+    const sunDir = this._sunVec ?? this._earthGeo.getSubsolarPoint(simDate).direction;
+    const sunDot = ptVec.x * sunDir.x + ptVec.y * sunDir.y + ptVec.z * sunDir.z;
 
     let solarPhase: GlobeLocationInfo['solarPhase'] = 'Daylight';
     let isNight = false;
@@ -1612,7 +1964,9 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   private updateHoverRaycast(): void {
-    if (!this.isPointerInside || !this.camera || this.pinnedSatNode) return;
+    if (!this.isPointerInside || !this.camera || this.pinnedSatNode || !this.raycaster || !this.pointerNdc) {
+      return;
+    }
 
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const satHits = this.raycaster.intersectObjects(this.visibleHitMeshes, false);
@@ -1683,16 +2037,19 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   private updateCountryLabels(): void {
-    if (!this.camera || this.countries.length === 0) return;
+    const cam = this.camera;
+    const camDir = this._camDir;
+    const labelVec = this._labelVec;
+    if (!cam || this.countries.length === 0 || !camDir || !labelVec) return;
 
     const container = this.containerRef.nativeElement;
     const width = container.clientWidth;
     const height = container.clientHeight;
     if (!width || !height) return;
 
-    const camPos = this.camera.position;
+    const camPos = cam.position;
     const camDist = camPos.length();
-    this._camDir.copy(camPos).normalize();
+    camDir.copy(camPos).normalize();
 
     const zoomedIn = camDist < 2.7;
     const deepZoom = camDist < 2.05;
@@ -1702,14 +2059,14 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
     const tryPushLabel = (name: string, ux: number, uy: number, uz: number, isCity: boolean): void => {
       if (labels.length >= maxLabels) return;
-      const dot = ux * this._camDir.x + uy * this._camDir.y + uz * this._camDir.z;
+      const dot = ux * camDir.x + uy * camDir.y + uz * camDir.z;
       if (dot < 0.28) return;
 
-      this._labelVec.set(ux * labelRadius, uy * labelRadius, uz * labelRadius).project(this.camera!);
-      if (this._labelVec.z > 1) return;
+      labelVec.set(ux * labelRadius, uy * labelRadius, uz * labelRadius).project(cam);
+      if (labelVec.z > 1) return;
 
-      const sx = (this._labelVec.x * 0.5 + 0.5) * width;
-      const sy = (-this._labelVec.y * 0.5 + 0.5) * height;
+      const sx = (labelVec.x * 0.5 + 0.5) * width;
+      const sy = (-labelVec.y * 0.5 + 0.5) * height;
       if (sx < 40 || sx > width - 40 || sy < 56 || sy > height - 40) return;
 
       for (const existing of labels) {
@@ -1738,7 +2095,19 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private animate = (): void => {
     this.animationFrameId = requestAnimationFrame(this.animate);
-    if (!this.renderer || !this.scene || !this.camera) return;
+    if (
+      !this.renderer ||
+      !this.scene ||
+      !this.camera ||
+      !this.three ||
+      !this._sunVec ||
+      !this._zAxis ||
+      !this._terminatorQuat ||
+      !this._lastLabelCamPos
+    ) {
+      return;
+    }
+    const THREE = this.three;
 
     const nowWall = Date.now();
     const simDate = this.getSimulationDate();
@@ -1756,6 +2125,9 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       }
       if (this.atmosphereMat) {
         this.atmosphereMat.uniforms['uSunDirection'].value.copy(this._sunVec);
+      }
+      if (this.cloudShaderMat) {
+        this.cloudShaderMat.uniforms['uSunDirection'].value.copy(this._sunVec);
       }
       if (this.terminatorRing) {
         this._terminatorQuat.setFromUnitVectors(this._zAxis, this._sunVec);
@@ -1800,11 +2172,10 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     }
 
     const camDist = this.camera.position.length();
-    if (this.cloudsMesh) {
+    if (this.cloudsMesh && this.cloudShaderMat) {
       this.cloudsMesh.rotation.y += 0.00018;
-      const cloudMat = this.cloudsMesh.material as THREE.MeshLambertMaterial;
       const cloudT = THREE.MathUtils.clamp((camDist - 1.55) / 0.85, 0, 1);
-      cloudMat.opacity = 0.07 + cloudT * 0.27;
+      this.cloudShaderMat.uniforms['uOpacity'].value = 0.06 + cloudT * 0.34;
     }
 
     if (this.controls) {
@@ -1845,13 +2216,12 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
       this.controls.zoomSpeed = width < 768 ? 1.15 : 0.85;
     }
     this.renderer.setSize(width, height);
-    this._lastLabelCamPos.set(999, 999, 999);
+    this._lastLabelCamPos?.set(999, 999, 999);
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
-    if (this.deferredAssetTimer) clearTimeout(this.deferredAssetTimer);
-    if (this.geoTimer) clearTimeout(this.geoTimer);
+    if (this.hudBootInterval) clearInterval(this.hudBootInterval);
     if (this.orbitBuildFrameId !== undefined) {
       cancelAnimationFrame(this.orbitBuildFrameId);
     }
@@ -1877,21 +2247,25 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     for (const tex of this.texturesToDispose) {
       tex.dispose();
     }
-    this.scene?.traverse((obj) => {
-      if (
-        obj instanceof THREE.Mesh ||
-        obj instanceof THREE.Points ||
-        obj instanceof THREE.Line ||
-        obj instanceof THREE.LineSegments
-      ) {
-        obj.geometry.dispose();
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material.dispose();
+    this.texturesToDispose.clear();
+    const THREE = this.three;
+    if (THREE) {
+      this.scene?.traverse((obj) => {
+        if (
+          obj instanceof THREE.Mesh ||
+          obj instanceof THREE.Points ||
+          obj instanceof THREE.Line ||
+          obj instanceof THREE.LineSegments
+        ) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else {
+            obj.material.dispose();
+          }
         }
-      }
-    });
+      });
+    }
     this.renderer?.dispose();
   }
 }

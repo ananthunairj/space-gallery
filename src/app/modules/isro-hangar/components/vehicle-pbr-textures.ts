@@ -1,21 +1,71 @@
 import * as THREE from 'three';
+import {
+  paintGslvBoosterMap,
+  paintGslvFairingMap,
+  paintHullPanelBumpMap,
+  paintKaptonBumpMap,
+  paintKaptonColorMap,
+  paintSolarArrayBumpMap,
+  paintSolarArrayColorMap,
+} from './vehicle-texture-painter';
 
 export interface VehiclePbrMaps {
-  kaptonColor: THREE.CanvasTexture;
-  kaptonBump: THREE.CanvasTexture;
-  gslvBoosterMap: THREE.CanvasTexture;
-  gslvFairingMap: THREE.CanvasTexture;
-  hullBump: THREE.CanvasTexture;
-  solarMap: THREE.CanvasTexture;
-  solarBump: THREE.CanvasTexture;
+  kaptonColor: THREE.Texture;
+  kaptonBump: THREE.Texture;
+  gslvBoosterMap: THREE.Texture;
+  gslvFairingMap: THREE.Texture;
+  hullBump: THREE.Texture;
+  solarMap: THREE.Texture;
+  solarBump: THREE.Texture;
+}
+
+export interface VehiclePbrBitmaps {
+  kaptonColor: ImageBitmap;
+  kaptonBump: ImageBitmap;
+  gslvBoosterMap: ImageBitmap;
+  gslvFairingMap: ImageBitmap;
+  hullBump: ImageBitmap;
+  solarMap: ImageBitmap;
+  solarBump: ImageBitmap;
 }
 
 let cachedVehicleMaps: VehiclePbrMaps | null = null;
+let mapsAreHydrated = false;
+const subscribedMaterials = new Set<THREE.MeshStandardMaterial>();
+const materialBinding = new WeakMap<
+  THREE.MeshStandardMaterial,
+  { mapKey?: keyof VehiclePbrMaps; bumpKey?: keyof VehiclePbrMaps }
+>();
 
-function createScaledCanvas(logicalW: number, logicalH: number, targetW: number, targetH: number): {
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-} {
+function makeSolidTex(r: number, g: number, b: number, srgb = false, repeat = false): THREE.DataTexture {
+  const tex = new THREE.DataTexture(new Uint8Array([r, g, b, 255]), 1, 1, THREE.RGBAFormat);
+  if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeBitmapTex(
+  bitmap: ImageBitmap,
+  srgb = false,
+  repeat = false
+): THREE.Texture {
+  const tex = new THREE.Texture(bitmap);
+  tex.flipY = false;
+  if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createScaledCanvas(
+  logicalW: number,
+  logicalH: number,
+  targetW: number,
+  targetH: number
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
   const canvas = document.createElement('canvas');
   canvas.width = targetW;
   canvas.height = targetH;
@@ -24,299 +74,109 @@ function createScaledCanvas(logicalW: number, logicalH: number, targetW: number,
   return { canvas, ctx };
 }
 
+function makeMainThreadCanvasTex(
+  logicalW: number,
+  logicalH: number,
+  targetW: number,
+  targetH: number,
+  paint: (ctx: CanvasRenderingContext2D) => void,
+  srgb = false,
+  repeat = false
+): THREE.CanvasTexture {
+  const { canvas, ctx } = createScaledCanvas(logicalW, logicalH, targetW, targetH);
+  paint(ctx);
+  const tex = new THREE.CanvasTexture(canvas);
+  if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+export function bindMaterialToPbrMaps(
+  mat: THREE.MeshStandardMaterial,
+  mapKey?: keyof VehiclePbrMaps,
+  bumpKey?: keyof VehiclePbrMaps
+): THREE.MeshStandardMaterial {
+  subscribedMaterials.add(mat);
+  materialBinding.set(mat, { mapKey, bumpKey });
+  return mat;
+}
+
+export function untrackPbrMaterial(mat: THREE.Material): void {
+  if (mat instanceof THREE.MeshStandardMaterial) {
+    subscribedMaterials.delete(mat);
+  }
+}
+
+export function isVehiclePbrHydrated(): boolean {
+  return mapsAreHydrated;
+}
+
 export function createVehiclePbrMaps(_registry: THREE.Texture[]): VehiclePbrMaps {
   if (cachedVehicleMaps) {
     return cachedVehicleMaps;
   }
 
-  const kaptonColor = buildKaptonColorMap();
-  const kaptonBump = buildKaptonBumpMap();
-  const gslvBoosterMap = buildGslvBoosterMap();
-  const gslvFairingMap = buildGslvFairingMap();
-  const hullBump = buildHullPanelBumpMap();
-  const solarMap = buildSolarArrayColorMap();
-  const solarBump = buildSolarArrayBumpMap();
-
+  // Ultra-fast 1x1 placeholders so initial 3D vehicle paints in <1ms while Web Worker generates PBR maps
   cachedVehicleMaps = {
-    kaptonColor,
-    kaptonBump,
-    gslvBoosterMap,
-    gslvFairingMap,
-    hullBump,
-    solarMap,
-    solarBump,
+    kaptonColor: makeSolidTex(217, 138, 16, true, true),
+    kaptonBump: makeSolidTex(128, 128, 128, false, true),
+    gslvBoosterMap: makeSolidTex(229, 231, 235, true, false),
+    gslvFairingMap: makeSolidTex(241, 245, 249, true, false),
+    hullBump: makeSolidTex(128, 128, 128, false, true),
+    solarMap: makeSolidTex(20, 44, 102, true, false),
+    solarBump: makeSolidTex(128, 128, 128, false, false),
   };
 
   return cachedVehicleMaps;
 }
 
-function buildKaptonColorMap(): THREE.CanvasTexture {
-  const size = 1024;
-  const { canvas, ctx } = createScaledCanvas(size, size, 512, 512);
+function applyHydratedMaps(nextMaps: VehiclePbrMaps): void {
+  const prevMaps = cachedVehicleMaps;
+  cachedVehicleMaps = nextMaps;
+  mapsAreHydrated = true;
 
-  const grad = ctx.createLinearGradient(0, 0, size, size);
-  grad.addColorStop(0, '#facc15');
-  grad.addColorStop(0.35, '#d97706');
-  grad.addColorStop(0.7, '#fbbf24');
-  grad.addColorStop(1, '#b45309');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-
-  // Realistic crinkled diamond foil facets matching Oceansat-3 cleanroom MLI
-  for (let i = 0; i < 650; i++) {
-    const x = ((i * 197) % size);
-    const y = ((i * 313) % size);
-    const w = 18 + (i % 46);
-    const h = 14 + ((i * 7) % 38);
-    ctx.fillStyle =
-      i % 3 === 0
-        ? 'rgba(254, 240, 138, 0.28)'
-        : i % 3 === 1
-          ? 'rgba(146, 64, 14, 0.24)'
-          : 'rgba(245, 158, 11, 0.22)';
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + w, y + (i % 19) - 9);
-    ctx.lineTo(x + w * 0.6, y + h);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // Kapton tape seam strips
-  ctx.strokeStyle = 'rgba(120, 53, 15, 0.35)';
-  ctx.lineWidth = 3;
-  for (let p = 128; p < size; p += 256) {
-    ctx.beginPath();
-    ctx.moveTo(0, p);
-    ctx.lineTo(size, p);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-function buildKaptonBumpMap(): THREE.CanvasTexture {
-  const size = 1024;
-  const { canvas, ctx } = createScaledCanvas(size, size, 512, 512);
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, size, size);
-
-  for (let i = 0; i < 900; i++) {
-    const x = (i * 173) % size;
-    const y = (i * 251) % size;
-    const rx = 14 + (i % 36);
-    const ry = 8 + ((i * 11) % 24);
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.28)';
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + rx, y + (i % 15) - 7);
-    ctx.lineTo(x + rx * 0.5, y + ry);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-function buildGslvBoosterMap(): THREE.CanvasTexture {
-  const w = 1024;
-  const h = 1024;
-  const { canvas, ctx } = createScaledCanvas(w, h, 512, 512);
-
-  ctx.fillStyle = '#e5e7eb';
-  ctx.fillRect(0, 0, w, h);
-
-  // Subtle welded aluminum-alloy panel bands
-  ctx.strokeStyle = 'rgba(100, 116, 139, 0.25)';
-  ctx.lineWidth = 2;
-  for (let y = 64; y < h; y += 128) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
-  }
-
-  // Vertical "I S R O" / "I N D I A" stenciling matching GSLV-F17 photo
-  ctx.fillStyle = '#18181b';
-  ctx.font = '700 38px Inter, Arial, sans-serif';
-  ctx.textAlign = 'center';
-  const letters = ['I', 'S', 'R', 'O'];
-  letters.forEach((ch, idx) => {
-    ctx.fillText(ch, w * 0.25, 360 + idx * 54);
-  });
-  const india = ['I', 'N', 'D', 'I', 'A'];
-  india.forEach((ch, idx) => {
-    ctx.fillText(ch, w * 0.75, 340 + idx * 52);
-  });
-
-  // Lower black telemetry roll block
-  ctx.fillStyle = '#18181b';
-  ctx.fillRect(0, h - 75, w, 24);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function buildGslvFairingMap(): THREE.CanvasTexture {
-  const w = 1024;
-  const h = 1024;
-  const { canvas, ctx } = createScaledCanvas(w, h, 512, 512);
-
-  ctx.fillStyle = '#f1f5f9';
-  ctx.fillRect(0, 0, w, h);
-
-  // Acoustic fairing panel seams
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
-  ctx.lineWidth = 2;
-  for (let y = 96; y < h; y += 128) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
-  }
-  ctx.beginPath();
-  ctx.moveTo(w * 0.5, 0);
-  ctx.lineTo(w * 0.5, h);
-  ctx.stroke();
-
-  // Indian Tricolor Flag & ISRO insignia bands matching GSLV-F17 fairing
-  const drawFlag = (cx: number, cy: number) => {
-    ctx.fillStyle = '#ff9933';
-    ctx.fillRect(cx - 46, cy - 28, 92, 18);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(cx - 46, cy - 10, 92, 18);
-    ctx.fillStyle = '#138808';
-    ctx.fillRect(cx - 46, cy + 8, 92, 18);
-    ctx.strokeStyle = '#1d4ed8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(cx, cy - 1, 7, 0, Math.PI * 2);
-    ctx.stroke();
-  };
-  drawFlag(w * 0.25, h * 0.52);
-  drawFlag(w * 0.75, h * 0.52);
-
-  // Orange/blue ISRO stripes
-  ctx.fillStyle = '#f59e0b';
-  ctx.fillRect(0, h * 0.72, w, 14);
-  ctx.fillStyle = '#0284c7';
-  ctx.fillRect(0, h * 0.75, w, 8);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function buildHullPanelBumpMap(): THREE.CanvasTexture {
-  const size = 1024;
-  const { canvas, ctx } = createScaledCanvas(size, size, 512, 512);
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, size, size);
-
-  ctx.strokeStyle = '#525252';
-  ctx.lineWidth = 3;
-  for (let y = 64; y < size; y += 128) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(size, y);
-    ctx.stroke();
-  }
-  for (let x = 128; x < size; x += 256) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, size);
-    ctx.stroke();
-  }
-
-  // Rivet dots along panel seams
-  ctx.fillStyle = '#b8b8b8';
-  for (let y = 64; y < size; y += 128) {
-    for (let x = 16; x < size; x += 32) {
-      ctx.fillRect(x, y - 6, 3, 3);
-      ctx.fillRect(x, y + 4, 3, 3);
+  for (const mat of subscribedMaterials) {
+    const binding = materialBinding.get(mat);
+    if (!binding) continue;
+    if (binding.mapKey) {
+      mat.map = nextMaps[binding.mapKey];
     }
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-function buildSolarArrayColorMap(): THREE.CanvasTexture {
-  const w = 1024;
-  const h = 512;
-  const { canvas, ctx } = createScaledCanvas(w, h, 512, 256);
-
-  ctx.fillStyle = '#0c1d44';
-  ctx.fillRect(0, 0, w, h);
-
-  // Individual GaAs photovoltaic cells with silver interconnects & corner chamfers
-  const cols = 16;
-  const rows = 8;
-  const cw = w / cols;
-  const ch = h / rows;
-
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const x = c * cw + 3;
-      const y = r * ch + 3;
-      ctx.fillStyle = (r + c) % 2 === 0 ? '#162f6b' : '#12285c';
-      ctx.fillRect(x, y, cw - 6, ch - 6);
-
-      // Fine silver current collection fingers
-      ctx.fillStyle = 'rgba(203, 213, 225, 0.35)';
-      ctx.fillRect(x + (cw - 6) * 0.5, y, 1.5, ch - 6);
+    if (binding.bumpKey) {
+      mat.bumpMap = nextMaps[binding.bumpKey];
     }
+    mat.needsUpdate = true;
   }
 
-  // Outer metallic grid lines
-  ctx.strokeStyle = 'rgba(226, 232, 240, 0.6)';
-  ctx.lineWidth = 2;
-  for (let c = 0; c <= cols; c++) {
-    ctx.beginPath();
-    ctx.moveTo(c * cw, 0);
-    ctx.lineTo(c * cw, h);
-    ctx.stroke();
+  if (prevMaps) {
+    Object.values(prevMaps).forEach((tex) => tex.dispose());
   }
-  for (let r = 0; r <= rows; r++) {
-    ctx.beginPath();
-    ctx.moveTo(0, r * ch);
-    ctx.lineTo(w, r * ch);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
 }
 
-function buildSolarArrayBumpMap(): THREE.CanvasTexture {
-  const w = 1024;
-  const h = 512;
-  const { canvas, ctx } = createScaledCanvas(w, h, 512, 256);
-  ctx.fillStyle = '#909090';
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.strokeStyle = '#303030';
-  ctx.lineWidth = 4;
-  for (let x = 0; x <= w; x += 64) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
-    ctx.stroke();
+export function hydrateVehiclePbrFromBitmaps(bitmaps: VehiclePbrBitmaps): void {
+  if (mapsAreHydrated) {
+    Object.values(bitmaps).forEach((b) => b.close());
+    return;
   }
-  for (let y = 0; y <= h; y += 64) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
-  }
+  applyHydratedMaps({
+    kaptonColor: makeBitmapTex(bitmaps.kaptonColor, true, true),
+    kaptonBump: makeBitmapTex(bitmaps.kaptonBump, false, true),
+    gslvBoosterMap: makeBitmapTex(bitmaps.gslvBoosterMap, true, false),
+    gslvFairingMap: makeBitmapTex(bitmaps.gslvFairingMap, true, false),
+    hullBump: makeBitmapTex(bitmaps.hullBump, false, true),
+    solarMap: makeBitmapTex(bitmaps.solarMap, true, false),
+    solarBump: makeBitmapTex(bitmaps.solarBump, false, false),
+  });
+}
 
-  return new THREE.CanvasTexture(canvas);
+export function paintVehiclePbrFallback(): void {
+  if (mapsAreHydrated) return;
+  applyHydratedMaps({
+    kaptonColor: makeMainThreadCanvasTex(1024, 1024, 512, 512, (ctx) => paintKaptonColorMap(ctx, 1024), true, true),
+    kaptonBump: makeMainThreadCanvasTex(1024, 1024, 512, 512, (ctx) => paintKaptonBumpMap(ctx, 1024), false, true),
+    gslvBoosterMap: makeMainThreadCanvasTex(1024, 1024, 512, 512, (ctx) => paintGslvBoosterMap(ctx, 1024, 1024), true, false),
+    gslvFairingMap: makeMainThreadCanvasTex(1024, 1024, 512, 512, (ctx) => paintGslvFairingMap(ctx, 1024, 1024), true, false),
+    hullBump: makeMainThreadCanvasTex(1024, 1024, 512, 512, (ctx) => paintHullPanelBumpMap(ctx, 1024), false, true),
+    solarMap: makeMainThreadCanvasTex(1024, 512, 512, 256, (ctx) => paintSolarArrayColorMap(ctx, 1024, 512), true, false),
+    solarBump: makeMainThreadCanvasTex(1024, 512, 512, 256, (ctx) => paintSolarArrayBumpMap(ctx, 1024, 512), false, false),
+  });
 }

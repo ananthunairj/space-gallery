@@ -2,19 +2,24 @@ import {
   Component,
   computed,
   Inject,
+  NgZone,
   OnDestroy,
   OnInit,
   PLATFORM_ID,
   signal,
 } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
-import * as satellite from 'satellite.js';
+import { Subscription } from 'rxjs';
 import {
   IsroLaunchRecord,
+  IsroVehicleKind,
   IsroVehiclePartSpec,
   IsroVehicleSpec,
 } from '../../../core/models/isro-vehicle.model';
-import { IsroHangarService } from '../../../core/services/isro-hangar.service';
+import {
+  IsroHangarService,
+  IsroVehicleTabStub,
+} from '../../../core/services/isro-hangar.service';
 import { SatelliteTrackerService } from '../../../core/services/satellite-tracker.service';
 import { formatLatLon } from '../../../core/helpers/geo-math.helper';
 import { Vehicle3dViewerComponent } from '../components/vehicle-3d-viewer.component';
@@ -39,16 +44,16 @@ interface LiveOrbitalReadout {
         </div>
 
         <nav class="vehicle-tabs" role="tablist" aria-label="ISRO vehicles and satellites">
-          @for (v of vehicles; track v.id) {
+          @for (tab of vehicleTabs; track tab.id) {
             <button
               type="button"
               class="vehicle-tab"
-              [class.active]="selectedVehicle().id === v.id"
-              [class.is-satellite]="v.category === 'ISRO Satellite'"
-              (click)="selectVehicle(v)"
+              [class.active]="activeTabId() === tab.id"
+              [class.is-satellite]="tab.category === 'ISRO Satellite'"
+              (click)="selectVehicleById(tab.id)"
             >
               <span class="tab-dot" aria-hidden="true"></span>
-              <span>{{ v.name }}</span>
+              <span>{{ tab.name }}</span>
             </button>
           }
         </nav>
@@ -173,9 +178,12 @@ interface LiveOrbitalReadout {
             </div>
             <div class="ref-preview" (click)="showRefPhoto.set(true)">
               <img
-                [src]="selectedVehicle().referenceImageUrl"
+                [src]="selectedVehicle().thumbnailImageUrl ?? selectedVehicle().referenceImageUrl"
                 [alt]="selectedVehicle().name"
+                width="92"
+                height="64"
                 loading="lazy"
+                decoding="async"
               />
               <span>{{ selectedVehicle().referenceCaption }}</span>
             </div>
@@ -836,74 +844,172 @@ interface LiveOrbitalReadout {
   ],
 })
 export class IsroHangarComponent implements OnInit, OnDestroy {
-  readonly vehicles: IsroVehicleSpec[];
+  readonly vehicleTabs: IsroVehicleTabStub[];
+  readonly activeTabId = signal<IsroVehicleKind>('gslv-mk2');
   readonly selectedVehicle = signal<IsroVehicleSpec>({} as IsroVehicleSpec);
   readonly selectedPart = signal<IsroVehiclePartSpec | null>(null);
   readonly recentLaunches = signal<IsroLaunchRecord[]>([]);
-  readonly tickTime = signal<number>(Date.now());
   readonly isViewportMinimized = signal<boolean>(false);
   readonly showRefPhoto = signal<boolean>(false);
+  readonly liveTelemetry = signal<LiveOrbitalReadout | null>(null);
 
-  private readonly satStates = new Map<string, ReturnType<SatelliteTrackerService['buildState']>>();
+  private readonly vehiclesById = new Map<IsroVehicleKind, IsroVehicleSpec>();
+  private pendingVehicleId: IsroVehicleKind | null = null;
+  private catalogSub?: Subscription;
+  private launchesSub?: Subscription;
+  private orbitalWorker?: Worker;
   private telemetryTimer?: ReturnType<typeof setInterval>;
+  private nextTelemetryReqId = 1;
+  private isDestroyed = false;
 
   readonly activePart = computed<IsroVehiclePartSpec>(
     () => this.selectedPart() ?? this.selectedVehicle().parts[0]
   );
 
-  readonly liveTelemetry = computed<LiveOrbitalReadout | null>(() => {
-    this.tickTime();
-    const norad = this.selectedVehicle().noradId;
-    if (!norad) return null;
-
-    const state = this.satStates.get(norad);
-    if (!state) return null;
-
-    const now = new Date();
-    this._satTracker.propagateAt(state, now, satellite.gstime(now));
-    return {
-      latLon: formatLatLon(state.latDeg, state.lonDeg, 2),
-      altKm: Math.round(state.altKm).toLocaleString(),
-      velocityKmS: state.velocityKmS.toFixed(2),
-      periodMin: state.periodMinutes.toFixed(1),
-    };
-  });
-
   constructor(
     private _hangarService: IsroHangarService,
     private _satTracker: SatelliteTrackerService,
+    private _ngZone: NgZone,
     @Inject(PLATFORM_ID) private _platformId: object
   ) {
-    this.vehicles = this._hangarService.getVehicles();
-    this.selectedVehicle.set(this.vehicles[0]);
-
-    for (const s of this._satTracker.getInitialSatellites()) {
-      this.satStates.set(s.entry.noradId, s);
-    }
+    this.vehicleTabs = this._hangarService.getVehicleTabs();
+    const initial = this._hangarService.getInitialVehicle();
+    this.vehiclesById.set(initial.id, initial);
+    this.selectedVehicle.set(initial);
+    this.activeTabId.set(initial.id);
   }
 
   ngOnInit(): void {
     if (!isPlatformBrowser(this._platformId)) return;
 
-    this._hangarService.getRecentIsroLaunches().subscribe((launches) => {
-      this.recentLaunches.set(launches);
+    this.catalogSub = this._hangarService.getVehicleCatalog().subscribe((catalog) => {
+      for (const vehicle of catalog) {
+        this.vehiclesById.set(vehicle.id, vehicle);
+      }
+      if (this.pendingVehicleId) {
+        const queued = this.vehiclesById.get(this.pendingVehicleId);
+        this.pendingVehicleId = null;
+        if (queued) {
+          this.applySelectedVehicle(queued);
+        }
+      }
     });
 
-    this.telemetryTimer = setInterval(() => {
-      if (!document.hidden && this.selectedVehicle().noradId) {
-        this.tickTime.set(Date.now());
-      }
-    }, 1000);
+    // Defer external launch manifest fetch until after initial browser paint
+    requestAnimationFrame(() => {
+      if (this.isDestroyed) return;
+      this.launchesSub = this._hangarService.getRecentIsroLaunches().subscribe((launches) => {
+        this.recentLaunches.set(launches);
+      });
+    });
+
+    this._ngZone.runOutsideAngular(() => {
+      this.telemetryTimer = setInterval(() => {
+        if (!document.hidden && this.selectedVehicle().noradId) {
+          this.requestTelemetryUpdate();
+        }
+      }, 1000);
+    });
   }
 
-  selectVehicle(vehicle: IsroVehicleSpec): void {
+  selectVehicleById(id: IsroVehicleKind): void {
+    this.activeTabId.set(id);
+    const vehicle = this.vehiclesById.get(id);
+    if (vehicle) {
+      this.pendingVehicleId = null;
+      this.applySelectedVehicle(vehicle);
+    } else {
+      this.pendingVehicleId = id;
+    }
+  }
+
+  private applySelectedVehicle(vehicle: IsroVehicleSpec): void {
     this.selectedVehicle.set(vehicle);
     this.selectedPart.set(null);
+
+    if (!vehicle.noradId) {
+      this.liveTelemetry.set(null);
+      return;
+    }
+
+    if (isPlatformBrowser(this._platformId)) {
+      this.requestTelemetryUpdate();
+    }
+  }
+
+  private ensureOrbitalWorker(): Worker | null {
+    if (this.orbitalWorker) return this.orbitalWorker;
+    if (typeof Worker === 'undefined') return null;
+
+    try {
+      const worker = new Worker(
+        new URL('../../../core/workers/orbital-propagation.worker', import.meta.url),
+        { type: 'module' }
+      );
+      worker.onmessage = (
+        event: MessageEvent<{
+          requestId: number;
+          noradId: string;
+          ok: boolean;
+          latDeg?: number;
+          lonDeg?: number;
+          altKm?: number;
+          velocityKmS?: number;
+          periodMinutes?: number;
+        }>
+      ) => {
+        if (this.isDestroyed) return;
+        const msg = event.data;
+        if (!msg || !msg.ok || msg.noradId !== this.selectedVehicle().noradId) return;
+        if (msg.requestId !== this.nextTelemetryReqId - 1) return;
+
+        const readout: LiveOrbitalReadout = {
+          latLon: formatLatLon(msg.latDeg ?? 0, msg.lonDeg ?? 0, 2),
+          altKm: Math.round(msg.altKm ?? 0).toLocaleString(),
+          velocityKmS: (msg.velocityKmS ?? 0).toFixed(2),
+          periodMin: (msg.periodMinutes ?? 0).toFixed(1),
+        };
+        this._ngZone.run(() => this.liveTelemetry.set(readout));
+      };
+      this.orbitalWorker = worker;
+      return worker;
+    } catch {
+      return null;
+    }
+  }
+
+  private requestTelemetryUpdate(): void {
+    const noradId = this.selectedVehicle().noradId;
+    if (!noradId) {
+      if (this.liveTelemetry() !== null) {
+        this._ngZone.run(() => this.liveTelemetry.set(null));
+      }
+      return;
+    }
+
+    const tle = this._satTracker.getCuratedTleByNorad(noradId);
+    if (!tle) return;
+
+    const worker = this.ensureOrbitalWorker();
+    if (!worker) return;
+
+    worker.postMessage({
+      requestId: this.nextTelemetryReqId++,
+      noradId,
+      tle1: tle.tle1,
+      tle2: tle.tle2,
+      timestampMs: Date.now(),
+    });
   }
 
   ngOnDestroy(): void {
+    this.isDestroyed = true;
+    this.catalogSub?.unsubscribe();
+    this.launchesSub?.unsubscribe();
     if (this.telemetryTimer) {
       clearInterval(this.telemetryTimer);
     }
+    this.orbitalWorker?.terminate();
+    this.orbitalWorker = undefined;
   }
 }

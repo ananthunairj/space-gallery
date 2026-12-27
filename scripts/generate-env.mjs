@@ -7,11 +7,13 @@ fs.mkdirSync(envDir, { recursive: true });
 const nasaApiToken = process.env.NASA_API_TOKEN || '';
 const goServiceHttpUrl = process.env.GO_SERVICE_HTTP_URL || 'http://localhost:8080';
 const goServiceWsUrl = process.env.GO_SERVICE_WS_URL || 'ws://localhost:8080/orbitalStream';
+const cdnBaseUrl = process.env.CDN_BASE_URL || '';
 
 const hasEnvVars = Boolean(
   process.env.NASA_API_TOKEN ||
     process.env.GO_SERVICE_HTTP_URL ||
-    process.env.GO_SERVICE_WS_URL
+    process.env.GO_SERVICE_WS_URL ||
+    process.env.CDN_BASE_URL
 );
 
 const buildFileContent = (production) => `export const environment = {
@@ -21,6 +23,7 @@ const buildFileContent = (production) => `export const environment = {
     nasaEpicImageArchive: 'https://epic.gsfc.nasa.gov/archive/natural',
     goServiceHttpUrl: '${goServiceHttpUrl}',
     goServiceWsUrl: '${goServiceWsUrl}',
+    cdnBaseUrl: '${cdnBaseUrl}',
   },
   tokens: {
     nasaApiToken: '${nasaApiToken}',
