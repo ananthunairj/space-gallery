@@ -88,30 +88,22 @@ function getKaptonFoilTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-// Shared lightweight geometries
-const OCT_BUS_GEO = new THREE.CylinderGeometry(0.014, 0.014, 0.026, 8);
-const AVIONICS_BOX_GEO = new THREE.BoxGeometry(0.02, 0.016, 0.014);
-const RADIATOR_GEO = new THREE.BoxGeometry(0.018, 0.002, 0.02);
-const SOLAR_SEGMENT_GEO = new THREE.BoxGeometry(0.021, 0.0018, 0.02);
-const SOLAR_BACKBAR_GEO = new THREE.BoxGeometry(0.068, 0.0024, 0.0022);
-const YOKE_STRUT_GEO = new THREE.CylinderGeometry(0.0012, 0.0012, 0.018, 6);
-const OPTIC_BARREL_GEO = new THREE.CylinderGeometry(0.0068, 0.0082, 0.014, 12);
-const OPTIC_LENS_GEO = new THREE.CircleGeometry(0.0056, 12);
-const THRUSTER_NOZZLE_GEO = new THREE.ConeGeometry(0.0055, 0.009, 10, 1, true);
-const STAR_TRACKER_GEO = new THREE.CylinderGeometry(0.0026, 0.0018, 0.007, 8);
-const BEACON_GEO = new THREE.SphereGeometry(0.0085, 10, 10);
-const BEACON_HALO_GEO = new THREE.RingGeometry(0.017, 0.024, 20);
-const HIT_GEO = new THREE.SphereGeometry(0.135, 12, 12);
-
-// Parabolic dish via LatheGeometry
-const DISH_POINTS = [
-  new THREE.Vector2(0.0, 0.0),
-  new THREE.Vector2(0.004, 0.0008),
-  new THREE.Vector2(0.008, 0.0028),
-  new THREE.Vector2(0.011, 0.0058),
-];
-const DISH_GEO = new THREE.LatheGeometry(DISH_POINTS, 14);
-const DISH_BOOM_GEO = new THREE.CylinderGeometry(0.001, 0.001, 0.014, 6);
+// Lazily initialized shared geometries (never allocated until after Frame-1 Earth paints)
+let OCT_BUS_GEO: THREE.CylinderGeometry | null = null;
+let AVIONICS_BOX_GEO: THREE.BoxGeometry | null = null;
+let RADIATOR_GEO: THREE.BoxGeometry | null = null;
+let SOLAR_SEGMENT_GEO: THREE.BoxGeometry | null = null;
+let SOLAR_BACKBAR_GEO: THREE.BoxGeometry | null = null;
+let YOKE_STRUT_GEO: THREE.CylinderGeometry | null = null;
+let OPTIC_BARREL_GEO: THREE.CylinderGeometry | null = null;
+let OPTIC_LENS_GEO: THREE.CircleGeometry | null = null;
+let THRUSTER_NOZZLE_GEO: THREE.ConeGeometry | null = null;
+let STAR_TRACKER_GEO: THREE.CylinderGeometry | null = null;
+let BEACON_GEO: THREE.SphereGeometry | null = null;
+let BEACON_HALO_GEO: THREE.RingGeometry | null = null;
+let HIT_GEO: THREE.SphereGeometry | null = null;
+let DISH_GEO: THREE.LatheGeometry | null = null;
+let DISH_BOOM_GEO: THREE.CylinderGeometry | null = null;
 
 // Materials
 let kaptonMat: THREE.MeshStandardMaterial | null = null;
@@ -121,9 +113,33 @@ let solarMat: THREE.MeshStandardMaterial | null = null;
 let issWingMat: THREE.MeshStandardMaterial | null = null;
 let lensMat: THREE.MeshStandardMaterial | null = null;
 let radiatorMat: THREE.MeshStandardMaterial | null = null;
-const HIT_MAT = new THREE.MeshBasicMaterial({ visible: false });
+let HIT_MAT: THREE.MeshBasicMaterial | null = null;
 
 function ensureMaterials() {
+  if (!OCT_BUS_GEO) {
+    OCT_BUS_GEO = new THREE.CylinderGeometry(0.014, 0.014, 0.026, 8);
+    AVIONICS_BOX_GEO = new THREE.BoxGeometry(0.02, 0.016, 0.014);
+    RADIATOR_GEO = new THREE.BoxGeometry(0.018, 0.002, 0.02);
+    SOLAR_SEGMENT_GEO = new THREE.BoxGeometry(0.021, 0.0018, 0.02);
+    SOLAR_BACKBAR_GEO = new THREE.BoxGeometry(0.068, 0.0024, 0.0022);
+    YOKE_STRUT_GEO = new THREE.CylinderGeometry(0.0012, 0.0012, 0.018, 6);
+    OPTIC_BARREL_GEO = new THREE.CylinderGeometry(0.0068, 0.0082, 0.014, 12);
+    OPTIC_LENS_GEO = new THREE.CircleGeometry(0.0056, 12);
+    THRUSTER_NOZZLE_GEO = new THREE.ConeGeometry(0.0055, 0.009, 10, 1, true);
+    STAR_TRACKER_GEO = new THREE.CylinderGeometry(0.0026, 0.0018, 0.007, 8);
+    BEACON_GEO = new THREE.SphereGeometry(0.0085, 10, 10);
+    BEACON_HALO_GEO = new THREE.RingGeometry(0.017, 0.024, 20);
+    HIT_GEO = new THREE.SphereGeometry(0.135, 12, 12);
+    const dishPoints = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.004, 0.0008),
+      new THREE.Vector2(0.008, 0.0028),
+      new THREE.Vector2(0.011, 0.0058),
+    ];
+    DISH_GEO = new THREE.LatheGeometry(dishPoints, 14);
+    DISH_BOOM_GEO = new THREE.CylinderGeometry(0.001, 0.001, 0.014, 6);
+    HIT_MAT = new THREE.MeshBasicMaterial({ visible: false });
+  }
   if (!kaptonMat) {
     const foil = getKaptonFoilTexture();
     kaptonMat = new THREE.MeshStandardMaterial({
@@ -201,22 +217,22 @@ function addSegmentedSolarWing(
   const wingGroup = new THREE.Group();
 
   // Triangular deployment yoke struts
-  const strutA = new THREE.Mesh(YOKE_STRUT_GEO, aluMat!);
+  const strutA = new THREE.Mesh(YOKE_STRUT_GEO!, aluMat!);
   strutA.rotation.z = Math.PI / 2 + side * 0.28;
   strutA.position.set(side * 0.019, 0, 0.004);
-  const strutB = new THREE.Mesh(YOKE_STRUT_GEO, aluMat!);
+  const strutB = new THREE.Mesh(YOKE_STRUT_GEO!, aluMat!);
   strutB.rotation.z = Math.PI / 2 - side * 0.28;
   strutB.position.set(side * 0.019, 0, -0.004);
   wingGroup.add(strutA, strutB);
 
   // Spine support bar behind solar panels
-  const spine = new THREE.Mesh(SOLAR_BACKBAR_GEO, aluMat!);
+  const spine = new THREE.Mesh(SOLAR_BACKBAR_GEO!, aluMat!);
   spine.position.set(side * 0.06, -0.0008, 0);
   wingGroup.add(spine);
 
   // Three hinged photovoltaic panel segments
   for (let i = 0; i < 3; i++) {
-    const seg = new THREE.Mesh(SOLAR_SEGMENT_GEO, mat);
+    const seg = new THREE.Mesh(SOLAR_SEGMENT_GEO!, mat);
     seg.position.set(side * (0.036 + i * 0.023), 0, 0);
     wingGroup.add(seg);
   }
@@ -229,11 +245,11 @@ function addParabolicDish(parent: THREE.Group, pos: [number, number, number], ro
   dishWrap.position.set(pos[0], pos[1], pos[2]);
   dishWrap.rotation.set(rotX, 0, rotZ);
 
-  const boom = new THREE.Mesh(DISH_BOOM_GEO, aluMat!);
+  const boom = new THREE.Mesh(DISH_BOOM_GEO!, aluMat!);
   boom.position.y = -0.005;
-  const dish = new THREE.Mesh(DISH_GEO, aluMat!);
+  const dish = new THREE.Mesh(DISH_GEO!, aluMat!);
   dish.material.side = THREE.DoubleSide;
-  const feed = new THREE.Mesh(STAR_TRACKER_GEO, darkMetalMat!);
+  const feed = new THREE.Mesh(STAR_TRACKER_GEO!, darkMetalMat!);
   feed.scale.setScalar(0.55);
   feed.position.y = 0.005;
 
@@ -289,7 +305,7 @@ function buildHubbleModel(group: THREE.Group): void {
   group.add(aftShroud);
 
   // Dark optical aperture & open sunshade flap at +Z end
-  const aperture = new THREE.Mesh(OPTIC_LENS_GEO, lensMat!);
+  const aperture = new THREE.Mesh(OPTIC_LENS_GEO!, lensMat!);
   aperture.scale.setScalar(1.65);
   aperture.position.z = 0.0265;
   const flap = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.014, 0.002), aluMat!);
@@ -303,14 +319,14 @@ function buildHubbleModel(group: THREE.Group): void {
 
 function buildGeoCommsModel(group: THREE.Group): void {
   // Box/octagonal Kapton-gold bus
-  const bus = new THREE.Mesh(AVIONICS_BOX_GEO, kaptonMat!);
+  const bus = new THREE.Mesh(AVIONICS_BOX_GEO!, kaptonMat!);
   bus.scale.set(1.15, 1.35, 1.65);
   group.add(bus);
 
   // Side radiator panels
-  const topRad = new THREE.Mesh(RADIATOR_GEO, radiatorMat!);
+  const topRad = new THREE.Mesh(RADIATOR_GEO!, radiatorMat!);
   topRad.position.y = 0.012;
-  const botRad = new THREE.Mesh(RADIATOR_GEO, radiatorMat!);
+  const botRad = new THREE.Mesh(RADIATOR_GEO!, radiatorMat!);
   botRad.position.y = -0.012;
   group.add(topRad, botRad);
 
@@ -319,7 +335,7 @@ function buildGeoCommsModel(group: THREE.Group): void {
   addParabolicDish(group, [0, -0.015, 0.015], Math.PI * 0.58, Math.PI);
 
   // Space-facing apogee thruster nozzle (-Z)
-  const nozzle = new THREE.Mesh(THRUSTER_NOZZLE_GEO, darkMetalMat!);
+  const nozzle = new THREE.Mesh(THRUSTER_NOZZLE_GEO!, darkMetalMat!);
   nozzle.rotation.x = -Math.PI / 2;
   nozzle.position.z = -0.016;
   group.add(nozzle);
@@ -330,22 +346,22 @@ function buildGeoCommsModel(group: THREE.Group): void {
 
 function buildEarthObsModel(group: THREE.Group): void {
   // Gold Kapton MLI core cylinder oriented along nadir Z axis
-  const core = new THREE.Mesh(OCT_BUS_GEO, kaptonMat!);
+  const core = new THREE.Mesh(OCT_BUS_GEO!, kaptonMat!);
   core.rotation.x = Math.PI / 2;
   group.add(core);
 
   // Brushed aluminum upper avionics bay + radiator deck
-  const avionics = new THREE.Mesh(AVIONICS_BOX_GEO, aluMat!);
+  const avionics = new THREE.Mesh(AVIONICS_BOX_GEO!, aluMat!);
   avionics.position.z = -0.005;
-  const radiator = new THREE.Mesh(RADIATOR_GEO, radiatorMat!);
+  const radiator = new THREE.Mesh(RADIATOR_GEO!, radiatorMat!);
   radiator.position.y = 0.0095;
   group.add(avionics, radiator);
 
   // Nadir Earth-pointing (+Z) optical camera telescope barrel & lens
-  const barrel = new THREE.Mesh(OPTIC_BARREL_GEO, darkMetalMat!);
+  const barrel = new THREE.Mesh(OPTIC_BARREL_GEO!, darkMetalMat!);
   barrel.rotation.x = Math.PI / 2;
   barrel.position.z = 0.018;
-  const lens = new THREE.Mesh(OPTIC_LENS_GEO, lensMat!);
+  const lens = new THREE.Mesh(OPTIC_LENS_GEO!, lensMat!);
   lens.position.z = 0.0252;
   group.add(barrel, lens);
 
@@ -353,13 +369,13 @@ function buildEarthObsModel(group: THREE.Group): void {
   addParabolicDish(group, [0.008, -0.01, 0.012], Math.PI * 0.52, -0.2);
 
   // Space-facing (-Z) thruster bell & twin star tracker optical baffles
-  const nozzle = new THREE.Mesh(THRUSTER_NOZZLE_GEO, darkMetalMat!);
+  const nozzle = new THREE.Mesh(THRUSTER_NOZZLE_GEO!, darkMetalMat!);
   nozzle.rotation.x = -Math.PI / 2;
   nozzle.position.z = -0.017;
-  const trackerA = new THREE.Mesh(STAR_TRACKER_GEO, darkMetalMat!);
+  const trackerA = new THREE.Mesh(STAR_TRACKER_GEO!, darkMetalMat!);
   trackerA.position.set(-0.006, 0.011, -0.012);
   trackerA.rotation.x = -0.5;
-  const trackerB = new THREE.Mesh(STAR_TRACKER_GEO, darkMetalMat!);
+  const trackerB = new THREE.Mesh(STAR_TRACKER_GEO!, darkMetalMat!);
   trackerB.position.set(0.006, 0.011, -0.012);
   trackerB.rotation.x = -0.5;
   group.add(nozzle, trackerA, trackerB);
@@ -389,13 +405,13 @@ export function createSatelliteMesh(
 
   // Crisp agency beacon + identification ring so each satellite is clearly identifiable in orbit
   const beacon = new THREE.Mesh(
-    BEACON_GEO,
+    BEACON_GEO!,
     new THREE.MeshBasicMaterial({ color: accentColor, transparent: true, opacity: 0.98 })
   );
   beacon.position.set(0, 0.02, -0.004);
 
   const beaconHalo = new THREE.Mesh(
-    BEACON_HALO_GEO,
+    BEACON_HALO_GEO!,
     new THREE.MeshBasicMaterial({
       color: accentColor,
       transparent: true,
@@ -406,7 +422,7 @@ export function createSatelliteMesh(
   beaconHalo.position.set(0, 0.02, -0.004);
   beaconHalo.rotation.x = Math.PI / 2;
 
-  const hitCollider = new THREE.Mesh(HIT_GEO, HIT_MAT);
+  const hitCollider = new THREE.Mesh(HIT_GEO!, HIT_MAT!);
   hitCollider.name = 'hitCollider';
 
   group.add(beacon, beaconHalo, hitCollider);

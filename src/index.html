@@ -8,7 +8,12 @@
   <link rel="preload" href="/assets/fonts/orbitron.woff2" as="font" type="font/woff2" crossorigin>
   <script>
     if (location.pathname === '/' || location.pathname === '') {
-      ['earth_day_1024.jpg', 'earth_night_1024.jpg'].forEach(function (f) {
+      var conn = navigator.connection;
+      var compact =
+        window.innerWidth < 768 ||
+        Boolean(conn && (conn.saveData || /2g/.test(conn.effectiveType || '')));
+      var res = compact ? '512' : '1024';
+      ['earth_day_' + res + '.jpg', 'earth_night_' + res + '.jpg'].forEach(function (f) {
         var l = document.createElement('link');
         l.rel = 'preload';
         l.as = 'image';
