@@ -11,8 +11,6 @@ import {
   TilePatchBuffers,
 } from './earth-tile-patch.helper';
 
-export type EarthMapStyle = 'satellite' | 'terrain';
-
 interface TileEntry {
   key: string;
   z: number;
@@ -49,7 +47,7 @@ const TILE_WORKER_POOL_SIZE = 3;
 const HD_SUFFIX = '@2x';
 
 /**
- * Streams Mapbox Satellite Streets / Terrain tiles across a multi-worker HTTP/2 pool
+ * Streams Mapbox Satellite Streets tiles across a multi-worker HTTP/2 pool
  * with off-thread ImageBitmap decoding + RTE geometry construction and progressive @1x -> @2x HD upgrades.
  */
 export class EarthTileOverlay {
@@ -67,7 +65,6 @@ export class EarthTileOverlay {
   private readonly neutralNormalTex: THREE.DataTexture;
 
   private activeNormalMap: THREE.Texture;
-  private mapStyle: EarthMapStyle = 'satellite';
   private styleEpoch = 0;
   private workerPool: Worker[] = [];
   private workersFailed = false;
@@ -108,10 +105,6 @@ export class EarthTileOverlay {
     this.activeNormalMap = this.neutralNormalTex;
   }
 
-  get style(): EarthMapStyle {
-    return this.mapStyle;
-  }
-
   setNormalMap(normalMap: THREE.Texture | null): void {
     this.activeNormalMap = normalMap ?? this.neutralNormalTex;
     for (const entry of this.tiles.values()) {
@@ -119,21 +112,6 @@ export class EarthTileOverlay {
         entry.material.uniforms['uNormalMap'].value = this.activeNormalMap;
       }
     }
-  }
-
-  setStyle(nextStyle: EarthMapStyle): void {
-    if (this.mapStyle === nextStyle) return;
-    this.mapStyle = nextStyle;
-    this.styleEpoch++;
-    this.failedKeys.clear();
-    this.pendingWorkerByKey.clear();
-    for (const w of this.workerPool) {
-      w.postMessage({ type: 'cancelAll' });
-    }
-    for (const entry of Array.from(this.tiles.values())) {
-      this.removeEntry(entry);
-    }
-    this.lastUpdateMs = 0;
   }
 
   update(camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3, nowMs: number): void {
@@ -159,12 +137,7 @@ export class EarthTileOverlay {
 
     this.currentMapClarity =
       targetZoom > 0 ? THREE.MathUtils.clamp((2.72 - camDist) / 0.42, 0, 1.0) : 0;
-    this.currentTerrainStrength =
-      this.mapStyle === 'terrain'
-        ? 0.14
-        : targetZoom >= 13
-          ? 0.16
-          : 0.75;
+    this.currentTerrainStrength = targetZoom >= 13 ? 0.16 : 0.75;
 
     let targetWantedCount = 0;
     let targetReadyCount = 0;
@@ -443,9 +416,8 @@ export class EarthTileOverlay {
     if (!this.mapboxToken) {
       return { url: esriUrl };
     }
-    const styleId = this.mapStyle === 'terrain' ? 'outdoors-v12' : 'satellite-streets-v12';
     const scaleSuffix = hdRetina ? '@2x' : '';
-    const mapboxUrl = `https://api.mapbox.com/styles/v1/mapbox/${styleId}/tiles/512/${z}/${tx}/${ty}${scaleSuffix}?access_token=${encodeURIComponent(
+    const mapboxUrl = `https://api.mapbox.com/styles/v1/mapbox/satellite-streets-v12/tiles/512/${z}/${tx}/${ty}${scaleSuffix}?access_token=${encodeURIComponent(
       this.mapboxToken
     )}`;
     return { url: mapboxUrl, fallbackUrl: hdRetina ? undefined : esriUrl };

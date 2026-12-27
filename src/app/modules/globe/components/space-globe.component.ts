@@ -35,7 +35,6 @@ import {
   latLonToCartesian,
 } from '../../../core/helpers/geo-math.helper';
 import { resolveAssetUrl } from '../../../core/helpers/cdn-asset.helper';
-import { environment } from '../../../environments/environment';
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
   ATMOSPHERE_VERTEX_SHADER,
@@ -44,8 +43,11 @@ import {
   EARTH_DAY_NIGHT_FRAGMENT_SHADER,
   EARTH_DAY_NIGHT_VERTEX_SHADER,
 } from './earth-shaders';
-import type { EarthMapStyle, EarthTileOverlay } from './earth-tiles.helper';
+import type { EarthTileOverlay } from './earth-tiles.helper';
 import type { GlobeRuntime } from './globe-runtime';
+
+const UTC_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const UTC_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
 interface NetworkConnectionInfo {
   saveData?: boolean;
@@ -253,28 +255,10 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         </div>
 
         <div class="hud-right-controls">
-          @if (mapboxEnabled()) {
-            <div class="hud-pills" role="group" aria-label="Map imagery mode">
-              <button
-                type="button"
-                class="hud-pill"
-                [class.active]="mapStyle() === 'satellite'"
-                (click)="setMapStyle('satellite')"
-              >
-                Satellite
-              </button>
-              <button
-                type="button"
-                class="hud-pill"
-                [class.active]="mapStyle() === 'terrain'"
-                (click)="setMapStyle('terrain')"
-              >
-                Terrain
-              </button>
-            </div>
-          }
-
-          <div class="solar-status-pill">
+          <div
+            class="solar-status-pill"
+            title="Live UTC date & time (network-calibrated against device clock) and Sun zenith (solar noon) coordinates"
+          >
             <span class="utc-clock">{{ utcClockLabel() }}</span>
             <span class="divider-dot">·</span>
             <span>☀ Noon: {{ subsolarLabel() }}</span>
@@ -987,7 +971,9 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         .solar-status-pill {
           padding: 0.32rem 0.58rem;
           font-size: 0.66rem;
-          max-width: 68%;
+          flex: 1 1 auto;
+          min-width: 0;
+          max-width: none;
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
@@ -1034,10 +1020,6 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   readonly filteredCountryNames = signal<string[]>([]);
   readonly countryDropdownOpen = signal<boolean>(false);
   readonly agencyFilter = signal<AgencyFilter>('ALL');
-  readonly mapStyle = signal<EarthMapStyle>('satellite');
-  readonly mapboxEnabled = signal<boolean>(
-    Boolean((environment.tokens as { mapBox?: string } | undefined)?.mapBox?.trim())
-  );
   readonly timeScale = signal<number>(1);
   readonly totalCount = signal<number>(this._satTracker.getSatelliteCount());
   readonly utcClockLabel = signal<string>('');
@@ -1096,17 +1078,18 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private simBaseWallMs = Date.now();
   private simBaseEpochMs = Date.now();
+  private networkUtcOffsetMs = 0;
+  private lastDisplayedHudSec = -1;
   private lastSatUpdateMs = 0;
   private lastOrbitRefreshMs = 0;
   private lastSolarUpdateMs = 0;
-  private lastHudClockMs = 0;
   private lastHoverCheckMs = 0;
 
   private cameraFlyTarget?: THREE.Vector3;
   private animationFrameId?: number;
   private initFrameId?: number;
   private satMountRafId?: number;
-  private hudBootInterval?: ReturnType<typeof setInterval>;
+  private hudClockInterval?: ReturnType<typeof setInterval>;
   private isMobileViewport = false;
   private currentPixelRatio = 1;
   private orbitSegments = 64;
@@ -1160,18 +1143,22 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   ngAfterViewInit(): void {
     if (!this.isBrowser) return;
 
+    this.syncNetworkUtcClock();
     this.updateHudSolarSnapshot();
     this._ngZone.runOutsideAngular(() => {
-      this.hudBootInterval = setInterval(() => {
-        if (this.destroyed || this.canvasReady()) {
-          if (this.hudBootInterval) {
-            clearInterval(this.hudBootInterval);
-            this.hudBootInterval = undefined;
+      this.hudClockInterval = setInterval(() => {
+        if (this.destroyed) {
+          if (this.hudClockInterval) {
+            clearInterval(this.hudClockInterval);
+            this.hudClockInterval = undefined;
           }
           return;
         }
-        this._ngZone.run(() => this.updateHudSolarSnapshot());
-      }, 1000);
+        const simSec = Math.floor(this.getSimulationDate().getTime() / 1000);
+        if (simSec !== this.lastDisplayedHudSec) {
+          this._ngZone.run(() => this.updateHudSolarSnapshot());
+        }
+      }, 250);
     });
 
     // On mobile & constrained links download crisp 512 (~26 KB total) instead of 1024; 4K waits for zoom
@@ -1247,10 +1234,79 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     });
   }
 
+  private getRealUtcMs(): number {
+    return Date.now() + this.networkUtcOffsetMs;
+  }
+
+  private formatUtcDateTimeLabel(utcDate: Date): string {
+    const weekday = UTC_WEEKDAYS[utcDate.getUTCDay()];
+    const day = String(utcDate.getUTCDate()).padStart(2, '0');
+    const month = UTC_MONTHS[utcDate.getUTCMonth()];
+    const hh = String(utcDate.getUTCHours()).padStart(2, '0');
+    const mm = String(utcDate.getUTCMinutes()).padStart(2, '0');
+    const ss = String(utcDate.getUTCSeconds()).padStart(2, '0');
+    return `${weekday}, ${day} ${month} · ${hh}:${mm}:${ss} UTC`;
+  }
+
+  private applyServerUtcSkew(estimatedServerUtcMs: number, toleranceMs: number): void {
+    if (!Number.isFinite(estimatedServerUtcMs) || this.destroyed) return;
+    const skewMs = estimatedServerUtcMs - Date.now();
+    if (Math.abs(skewMs) <= toleranceMs) return;
+
+    const prevReal = this.simBaseEpochMs;
+    this.networkUtcOffsetMs = skewMs;
+    if (this.timeScale() === 1) {
+      this.simBaseEpochMs = this.getRealUtcMs();
+      this.simBaseWallMs = Date.now();
+    } else {
+      this.simBaseEpochMs = prevReal + skewMs;
+    }
+    this.lastDisplayedHudSec = -1;
+    this.lastSolarUpdateMs = 0;
+    this._ngZone.run(() => this.updateHudSolarSnapshot());
+  }
+
+  private syncNetworkUtcClock(): void {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const t0 = performance.now();
+
+    fetch('https://timeapi.io/api/time/current/zone?timeZone=UTC', {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status))))
+      .then((data: { dateTime?: string }) => {
+        clearTimeout(timer);
+        if (!data?.dateTime || this.destroyed) return;
+        const parsedMs = Date.parse(data.dateTime.slice(0, 23) + 'Z');
+        if (!Number.isFinite(parsedMs)) return;
+        const rttHalf = (performance.now() - t0) / 2;
+        this.applyServerUtcSkew(parsedMs + rttHalf, 1500);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        if (this.destroyed) return;
+        const fallbackT0 = performance.now();
+        fetch('/', { method: 'HEAD', cache: 'no-store' })
+          .then((res) => {
+            const headerDate = res.headers.get('date');
+            if (!headerDate) return;
+            const parsedServerMs = Date.parse(headerDate);
+            const rttHalf = (performance.now() - fallbackT0) / 2;
+            this.applyServerUtcSkew(parsedServerMs + rttHalf, 2500);
+          })
+          .catch(() => {
+            // Ignore offline/network probe errors and stay on device clock
+          });
+      });
+  }
+
   private updateHudSolarSnapshot(): void {
     const simDate = this.getSimulationDate();
+    this.lastDisplayedHudSec = Math.floor(simDate.getTime() / 1000);
     const sun = this._earthGeo.getSubsolarPoint(simDate);
-    this.utcClockLabel.set(simDate.toISOString().slice(11, 19) + ' UTC');
+    this.utcClockLabel.set(this.formatUtcDateTimeLabel(simDate));
     this.subsolarLabel.set(formatLatLon(sun.latDeg, sun.lonDeg, 1));
   }
 
@@ -1288,21 +1344,14 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   toggleTimeScale(): void {
     const nowWall = Date.now();
-    this.simBaseEpochMs = this.getSimulationDate().getTime();
+    const nextScale = this.timeScale() === 1 ? 60 : 1;
+    // Returning to 1x Real-Time snaps cleanly back to real live UTC instead of keeping simulated drift
+    this.simBaseEpochMs = nextScale === 1 ? this.getRealUtcMs() : this.getSimulationDate().getTime();
     this.simBaseWallMs = nowWall;
-    this.timeScale.set(this.timeScale() === 1 ? 60 : 1);
-  }
-
-  setMapStyle(nextStyle: EarthMapStyle): void {
-    if (this.mapStyle() === nextStyle) return;
-    this.mapStyle.set(nextStyle);
-    this.tileOverlay?.setStyle(nextStyle);
-    this.ensureDetailTextures();
-
-    // Smoothly zoom into regional view when toggling map mode from distant planetary orbit
-    if (this.camera && this.camera.position.length() > 2.42) {
-      this.cameraFlyTarget = this.camera.position.clone().setLength(2.05);
-    }
+    this.lastDisplayedHudSec = -1;
+    this.lastSolarUpdateMs = 0;
+    this.timeScale.set(nextScale);
+    this.updateHudSolarSnapshot();
   }
 
   onCountryInputFocus(): void {
@@ -1530,10 +1579,6 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private markCanvasReady(): void {
     if (this.destroyed || this.canvasReady()) return;
-    if (this.hudBootInterval) {
-      clearInterval(this.hudBootInterval);
-      this.hudBootInterval = undefined;
-    }
     this._ngZone.run(() => this.canvasReady.set(true));
 
     // Schedule 738 KB countries-50m.json ONLY after initial Earth canvas has painted
@@ -2303,14 +2348,17 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
         this.subsolarBeacon.position.copy(this._sunVec).multiplyScalar(this.earthRadius * 1.015);
       }
 
-      if (nowWall - this.lastHudClockMs > 900) {
-        this.lastHudClockMs = nowWall;
-        const clock = simDate.toISOString().slice(11, 19) + ' UTC';
-        const subsolar = formatLatLon(sun.latDeg, sun.lonDeg, 1);
-        this._ngZone.run(() => {
-          this.utcClockLabel.set(clock);
-          this.subsolarLabel.set(subsolar);
-        });
+      if (accelerated) {
+        const simSec = Math.floor(simDate.getTime() / 1000);
+        if (simSec !== this.lastDisplayedHudSec) {
+          this.lastDisplayedHudSec = simSec;
+          const clock = this.formatUtcDateTimeLabel(simDate);
+          const subsolar = formatLatLon(sun.latDeg, sun.lonDeg, 1);
+          this._ngZone.run(() => {
+            this.utcClockLabel.set(clock);
+            this.subsolarLabel.set(subsolar);
+          });
+        }
       }
     }
 
@@ -2434,7 +2482,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.destroyed = true;
     this.latestSatData = undefined;
     this.latestOrbits = undefined;
-    if (this.hudBootInterval) clearInterval(this.hudBootInterval);
+    if (this.hudClockInterval) clearInterval(this.hudClockInterval);
     if (this.geoStartTimer) clearTimeout(this.geoStartTimer);
     if (this.initFrameId !== undefined) {
       cancelAnimationFrame(this.initFrameId);
