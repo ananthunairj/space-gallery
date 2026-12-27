@@ -8,14 +8,19 @@ import { SpaceGlobeComponent } from '../components/space-globe.component';
   template: `
     <main class="globe-page">
       <div class="globe-stage">
-        <app-space-globe [autoRotate]="autoRotate()" />
-        <button
-          type="button"
-          class="spin-toggle"
-          (click)="autoRotate.set(!autoRotate())"
-        >
-          {{ autoRotate() ? 'Pause Rotation' : 'Resume Rotation' }}
-        </button>
+        <app-space-globe
+          [autoRotate]="autoRotate()"
+          (zoomedInChange)="isZoomedIn.set($event)"
+        />
+        @if (!isZoomedIn()) {
+          <button
+            type="button"
+            class="spin-toggle"
+            (click)="autoRotate.set(!autoRotate())"
+          >
+            {{ autoRotate() ? 'Pause Rotation' : 'Resume Rotation' }}
+          </button>
+        }
       </div>
     </main>
   `,
@@ -86,4 +91,5 @@ import { SpaceGlobeComponent } from '../components/space-globe.component';
 })
 export class GlobePageComponent {
   readonly autoRotate = signal<boolean>(true);
+  readonly isZoomedIn = signal<boolean>(false);
 }

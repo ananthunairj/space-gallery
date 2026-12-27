@@ -76,18 +76,25 @@ export const EARTH_TILE_VERTEX_SHADER = `
     vNormalWorld = normalize(mat3(modelMatrix) * normal);
     vec4 worldPos = modelMatrix * vec4(position, 1.0);
     vPosWorld = worldPos.xyz;
-    gl_Position = projectionMatrix * viewMatrix * worldPos;
+    // modelViewMatrix is pre-multiplied in Float64 on CPU by Three.js for jitter-free origin-relative tiles
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
 
 export const EARTH_TILE_FRAGMENT_SHADER = `
   uniform sampler2D uTileMap;
+  uniform sampler2D uNormalMap;
   uniform vec3 uSunDirection;
   uniform float uOpacity;
+  uniform float uMapClarity;
+  uniform float uTerrainStrength;
 
   varying vec2 vUv;
   varying vec3 vNormalWorld;
   varying vec3 vPosWorld;
+
+  const float INV_TWO_PI = 0.15915494309189535;
+  const float INV_PI = 0.3183098861837907;
 
   void main() {
     vec3 tileRgb = texture2D(uTileMap, vUv).rgb;
@@ -95,20 +102,36 @@ export const EARTH_TILE_FRAGMENT_SHADER = `
     vec3 L = normalize(uSunDirection);
     vec3 V = normalize(cameraPosition - vPosWorld);
 
-    float sunDot = dot(N, L);
-    float dayFactor = smoothstep(-0.08, 0.20, sunDot);
-    float twilightBand = exp(-pow(sunDot * 9.5, 2.0));
+    // Sample Earth's global terrain normal map using exact inverse equirectangular mapping
+    float lonRad = (abs(N.x) + abs(N.z)) > 0.00001 ? atan(-N.z, N.x) : 0.0;
+    float latRad = asin(clamp(N.y, -1.0, 1.0));
+    vec2 earthUv = vec2(lonRad * INV_TWO_PI + 0.5, latRad * INV_PI + 0.5);
+    vec3 nMap = texture2D(uNormalMap, earthUv).xyz * 2.0 - 1.0;
 
-    float diffuse = max(sunDot, 0.0) * 1.08 + 0.018;
+    vec3 rawT = cross(vec3(0.0, 1.0, 0.0), N);
+    vec3 T = length(rawT) > 0.0005 ? normalize(rawT) : vec3(1.0, 0.0, 0.0);
+    vec3 B = normalize(cross(N, T));
+    vec3 nTerrain = normalize(N + (T * nMap.x + B * nMap.y) * uTerrainStrength);
+
+    float sunDot = dot(N, L);
+    float terrainDot = dot(nTerrain, L);
+
+    // Blend smoothly from orbital solar lighting into bright, high-clarity map illumination on zoom
+    float dayFactor = smoothstep(-0.08, 0.22, sunDot);
+    float orbitalDiffuse = max(terrainDot, 0.0) * 1.12 + 0.04;
+    float relief = 1.0 + clamp((nMap.x * L.x + nMap.y * L.y) * uTerrainStrength * 0.48, -0.18, 0.22);
+    float diffuse = mix(orbitalDiffuse, relief, smoothstep(0.0, 0.45, uMapClarity));
+
     vec3 litTile = tileRgb * diffuse;
 
-    // Gentle atmospheric limb perspective matching base Earth shader (linear RGB)
+    // Horizon aerial scatter fades completely away as user zooms into detailed map imagery
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.1);
-    litTile = mix(litTile, vec3(0.16, 0.42, 0.94), fresnel * 0.20 * dayFactor);
-    litTile += vec3(0.85, 0.22, 0.04) * twilightBand * 0.08;
+    float orbitOnly = 1.0 - smoothstep(0.12, 0.68, uMapClarity);
+    litTile = mix(litTile, vec3(0.16, 0.42, 0.94), fresnel * 0.16 * dayFactor * orbitOnly);
 
-    // Blend tile seamlessly on sunlit hemisphere while letting night city lights show through
-    float alpha = uOpacity * dayFactor;
+    // Keep zoomed tiles opaque across dusk boundaries so half-dark square cutouts never appear
+    float visibility = mix(dayFactor, 1.0, smoothstep(0.08, 0.50, uMapClarity));
+    float alpha = uOpacity * visibility;
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(litTile, alpha);

@@ -54,3 +54,33 @@ export function computeLocalSolarTime(utcDate: Date, lonDeg: number): string {
   const mm = Math.floor((normalized - hh) * 60);
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
+
+/**
+ * Lightweight analytical J2000 solar ephemeris returning subsolar latitude/longitude
+ * without needing satellite.js on the main bundle.
+ */
+export function computeSubsolarLatLon(utcDate: Date): { latDeg: number; lonDeg: number } {
+  const jd = utcDate.getTime() / 86400000 + 2440587.5;
+  const d = jd - 2451545.0;
+
+  const meanAnomaly = ((357.5291 + 0.98560028 * d) % 360) * DEG_TO_RAD;
+  const meanLon = ((280.459 + 0.98564736 * d) % 360) * DEG_TO_RAD;
+  const eclipticLon =
+    meanLon +
+    (1.915 * Math.sin(meanAnomaly) + 0.02 * Math.sin(2 * meanAnomaly)) * DEG_TO_RAD;
+  const obliquity = (23.439 - 0.00000036 * d) * DEG_TO_RAD;
+
+  const declRad = Math.asin(Math.sin(obliquity) * Math.sin(eclipticLon));
+  const raRad = Math.atan2(
+    Math.cos(obliquity) * Math.sin(eclipticLon),
+    Math.cos(eclipticLon)
+  );
+  const gmstDeg = (280.46061837 + 360.98564736629 * d) % 360;
+  let lonDeg = (raRad * RAD_TO_DEG) - gmstDeg;
+  lonDeg = ((((lonDeg + 180) % 360) + 360) % 360) - 180;
+
+  return {
+    latDeg: declRad * RAD_TO_DEG,
+    lonDeg,
+  };
+}
