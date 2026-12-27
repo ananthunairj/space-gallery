@@ -1,126 +1,63 @@
 import * as THREE from 'three';
-import { cartesianToLatLon, latLonToCartesian } from '../../../core/helpers/geo-math.helper';
+import { cartesianToLatLon } from '../../../core/helpers/geo-math.helper';
 import { environment } from '../../../environments/environment';
 import { EARTH_TILE_FRAGMENT_SHADER, EARTH_TILE_VERTEX_SHADER } from './earth-shaders';
+import {
+  buildTilePatchBuffers,
+  DEG_TO_RAD,
+  lonLatToTileXY,
+  MAX_MERCATOR_LAT,
+  RAD_TO_DEG,
+  TilePatchBuffers,
+} from './earth-tile-patch.helper';
 
 export type EarthMapStyle = 'satellite' | 'terrain';
 
 interface TileEntry {
   key: string;
   z: number;
+  tx: number;
+  ty: number;
   mesh?: THREE.Mesh;
   material?: THREE.ShaderMaterial;
   texture?: THREE.Texture;
   loaded: boolean;
+  hdRequested: boolean;
+  hdLoaded: boolean;
   wanted: boolean;
   lastUsedMs: number;
 }
 
 type TileWorkerResponse =
-  | { type: 'loaded'; key: string; bitmap: ImageBitmap }
-  | { type: 'error'; key: string };
+  | {
+      type: 'loaded';
+      epoch: number;
+      key: string;
+      bitmap: ImageBitmap;
+      positions?: Float32Array;
+      normals?: Float32Array;
+      uvs?: Float32Array;
+      indices?: Uint16Array;
+      centerPt?: { x: number; y: number; z: number };
+    }
+  | { type: 'error'; epoch: number; key: string };
 
 const MAX_CACHED_TILES = 160;
 const MAX_ACTIVE_VIEW_TILES = 30;
 const MAX_FAILED_KEYS = 240;
-const RAD_TO_DEG = 180 / Math.PI;
-const DEG_TO_RAD = Math.PI / 180;
-const MAX_MERCATOR_LAT = 85.05112878;
-
-function lonLatToTileXY(lonDeg: number, latDeg: number, z: number): { x: number; y: number } {
-  const n = 1 << z;
-  const clampedLat = Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, latDeg));
-  const x = Math.floor(((lonDeg + 180) / 360) * n);
-  const latRad = clampedLat * DEG_TO_RAD;
-  const y = Math.floor(
-    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
-  );
-  return {
-    x: ((x % n) + n) % n,
-    y: Math.max(0, Math.min(n - 1, y)),
-  };
-}
+const TILE_WORKER_POOL_SIZE = 3;
+const HD_SUFFIX = '@2x';
 
 /**
- * Builds an origin-relative (RTE) spherical Mercator tile patch where vertices are stored
- * as small deltas around the double-precision tile center to eliminate float32 jitter at z=17.
- */
-function buildOriginRelativeMercatorPatch(
-  z: number,
-  tx: number,
-  ty: number,
-  radius: number,
-  segs: number
-): { geometry: THREE.BufferGeometry; centerPt: { x: number; y: number; z: number } } {
-  const n = 1 << z;
-  const centerMercY = (ty + 0.5) / n;
-  const centerLatDeg = Math.atan(Math.sinh(Math.PI * (1 - 2 * centerMercY))) * RAD_TO_DEG;
-  const centerLonDeg = ((tx + 0.5) / n) * 360 - 180;
-  const centerPt = latLonToCartesian(centerLatDeg, centerLonDeg, radius);
-
-  const cols = segs + 1;
-  const positions = new Float32Array(cols * cols * 3);
-  const normals = new Float32Array(cols * cols * 3);
-  const uvs = new Float32Array(cols * cols * 2);
-  const indices: number[] = [];
-
-  let pIdx = 0;
-  let uvIdx = 0;
-  const invR = 1 / radius;
-
-  for (let iy = 0; iy <= segs; iy++) {
-    const t = iy / segs;
-    const mercY = (ty + t) / n;
-    const latRad = Math.atan(Math.sinh(Math.PI * (1 - 2 * mercY)));
-    const latDeg = latRad * RAD_TO_DEG;
-
-    for (let ix = 0; ix <= segs; ix++) {
-      const u = ix / segs;
-      const lonDeg = ((tx + u) / n) * 360 - 180;
-      const pt = latLonToCartesian(latDeg, lonDeg, radius);
-
-      positions[pIdx] = pt.x - centerPt.x;
-      positions[pIdx + 1] = pt.y - centerPt.y;
-      positions[pIdx + 2] = pt.z - centerPt.z;
-
-      normals[pIdx] = pt.x * invR;
-      normals[pIdx + 1] = pt.y * invR;
-      normals[pIdx + 2] = pt.z * invR;
-      pIdx += 3;
-
-      uvs[uvIdx++] = u;
-      uvs[uvIdx++] = 1 - t;
-    }
-  }
-
-  for (let iy = 0; iy < segs; iy++) {
-    for (let ix = 0; ix < segs; ix++) {
-      const a = iy * cols + ix;
-      const b = a + 1;
-      const c = (iy + 1) * cols + ix;
-      const d = c + 1;
-      indices.push(a, c, b, b, c, d);
-    }
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeBoundingSphere();
-  return { geometry, centerPt };
-}
-
-/**
- * Streams high-resolution Mapbox Satellite Streets / Terrain tiles lazily via a Web Worker
- * covering 100% of the visible camera frustum without rectangular gaps or twilight washout.
+ * Streams Mapbox Satellite Streets / Terrain tiles across a multi-worker HTTP/2 pool
+ * with off-thread ImageBitmap decoding + RTE geometry construction and progressive @1x -> @2x HD upgrades.
  */
 export class EarthTileOverlay {
   readonly group = new THREE.Group();
   readonly usesMapbox: boolean;
 
   private readonly tiles = new Map<string, TileEntry>();
+  private readonly pendingWorkerByKey = new Map<string, number>();
   private readonly failedKeys = new Set<string>();
   private readonly mapboxToken: string;
   private readonly useRetina: boolean;
@@ -131,7 +68,10 @@ export class EarthTileOverlay {
 
   private activeNormalMap: THREE.Texture;
   private mapStyle: EarthMapStyle = 'satellite';
-  private tileWorker?: Worker;
+  private styleEpoch = 0;
+  private workerPool: Worker[] = [];
+  private workersFailed = false;
+  private nextWorkerIdx = 0;
   private fallbackLoader?: THREE.TextureLoader;
   private lastUpdateMs = 0;
   private currentTargetZoom = 0;
@@ -156,7 +96,6 @@ export class EarthTileOverlay {
       conn &&
         (conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g')
     );
-    // Clamp retina flag without restricting @2x to extreme zoom so z=4..17 stay HD on screen
     this.useRetina = !isSlowNet;
 
     this.neutralNormalTex = new THREE.DataTexture(
@@ -185,8 +124,12 @@ export class EarthTileOverlay {
   setStyle(nextStyle: EarthMapStyle): void {
     if (this.mapStyle === nextStyle) return;
     this.mapStyle = nextStyle;
+    this.styleEpoch++;
     this.failedKeys.clear();
-    this.tileWorker?.postMessage({ type: 'cancelAll' });
+    this.pendingWorkerByKey.clear();
+    for (const w of this.workerPool) {
+      w.postMessage({ type: 'cancelAll' });
+    }
     for (const entry of Array.from(this.tiles.values())) {
       this.removeEntry(entry);
     }
@@ -214,7 +157,6 @@ export class EarthTileOverlay {
     const layerOpacity =
       targetZoom > 0 ? THREE.MathUtils.clamp((2.82 - camDist) / 0.32, 0, 1.0) : 0;
 
-    // Quickly brighten map clarity once zoomed in so HD tiles never look dark/muddy at dusk
     this.currentMapClarity =
       targetZoom > 0 ? THREE.MathUtils.clamp((2.72 - camDist) / 0.42, 0, 1.0) : 0;
     this.currentTerrainStrength =
@@ -255,13 +197,14 @@ export class EarthTileOverlay {
       }
 
       const cur = entry.material.uniforms['uOpacity'].value as number;
-      const next = cur + (goal - cur) * 0.28;
+      // Fast 0.48 transition avoids sluggish block-by-block pop-in
+      const next = Math.abs(goal - cur) < 0.02 ? goal : cur + (goal - cur) * 0.48;
       entry.material.uniforms['uOpacity'].value = next;
       entry.mesh.visible = next > 0.01;
     }
 
     const zoomChanged = targetZoom !== this.currentTargetZoom;
-    if (!zoomChanged && alt > 0.0001 && nowMs - this.lastUpdateMs < 85) {
+    if (!zoomChanged && alt > 0.0001 && nowMs - this.lastUpdateMs < 55) {
       return;
     }
     this.lastUpdateMs = nowMs;
@@ -289,18 +232,22 @@ export class EarthTileOverlay {
       }
     }
 
-    // Cancel stale or skipped-zoom pending fetches immediately before queueing new tiles
+    // Cancel stale fast fetches & stale HD upgrades immediately across worker pool
     const cancelKeys: string[] = [];
     for (const entry of this.tiles.values()) {
       entry.wanted = wantedKeys.has(entry.key);
-      if (!entry.loaded && !entry.wanted) {
-        cancelKeys.push(entry.key);
-        this.tiles.delete(entry.key);
+      if (!entry.wanted) {
+        if (!entry.loaded) {
+          cancelKeys.push(entry.key);
+          this.tiles.delete(entry.key);
+        }
+        if (entry.hdRequested && !entry.hdLoaded) {
+          entry.hdRequested = false;
+          cancelKeys.push(`${entry.key}${HD_SUFFIX}`);
+        }
       }
     }
-    if (cancelKeys.length > 0 && this.tileWorker) {
-      this.tileWorker.postMessage({ type: 'cancel', keys: cancelKeys });
-    }
+    this.dispatchCancelKeys(cancelKeys);
 
     // Queue farthest-first so LIFO worker queue pops center viewport tiles first
     offsets.sort((a, b) => b.distSq - a.distSq);
@@ -319,7 +266,20 @@ export class EarthTileOverlay {
         continue;
       }
 
-      this.requestTile(targetZoom, tx, ty, key, nowMs);
+      this.requestFastTile(targetZoom, tx, ty, key, nowMs);
+    }
+
+    // Stage 2: Once fast 512px viewport tiles fill 100% of screen, silently upgrade to @2x Retina HD
+    if (this.useRetina && this.mapboxToken && allTargetLoaded) {
+      for (const { dx, dy } of offsets) {
+        const ty = centerTile.y + dy;
+        const tx = (((centerTile.x + dx) % n) + n) % n;
+        const key = `${targetZoom}/${tx}/${ty}`;
+        const entry = this.tiles.get(key);
+        if (entry && entry.loaded && !entry.hdRequested && !entry.hdLoaded) {
+          this.requestHdUpgrade(entry);
+        }
+      }
     }
 
     this.evictExcessTiles();
@@ -327,7 +287,7 @@ export class EarthTileOverlay {
 
   /**
    * Computes exact zoom level and asymmetric sub-tile grid bounds (dxMin..dxMax, dyMin..dyMax)
-   * so tiles always cover 100% of the viewport without requesting extra off-screen rings.
+   * so tiles cover 100% of the viewport cleanly while bounding concurrent requests.
    */
   private computeViewportCoverage(
     camera: THREE.PerspectiveCamera,
@@ -405,89 +365,225 @@ export class EarthTileOverlay {
     return 4;
   }
 
-  private ensureWorker(): Worker | null {
-    if (this.tileWorker) return this.tileWorker;
-    if (typeof Worker === 'undefined' || typeof createImageBitmap === 'undefined') {
+  private ensureWorkerPool(): Worker[] | null {
+    if (this.workerPool.length > 0) return this.workerPool;
+    if (
+      this.workersFailed ||
+      typeof Worker === 'undefined' ||
+      typeof createImageBitmap === 'undefined'
+    ) {
       return null;
     }
 
     try {
-      const worker = new Worker(new URL('../workers/earth-tile.worker', import.meta.url), {
-        type: 'module',
-      });
-      worker.onmessage = (event: MessageEvent<TileWorkerResponse>) => {
-        const msg = event.data;
-        if (!msg) return;
+      const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+      const poolSize = Math.min(TILE_WORKER_POOL_SIZE, Math.max(2, Math.floor(cores / 2)));
 
-        if (msg.type === 'loaded') {
-          this.handleWorkerBitmap(msg.key, msg.bitmap);
-        } else if (msg.type === 'error') {
-          this.recordTileError(msg.key);
-        }
-      };
-      worker.onerror = () => {
-        this.tileWorker?.terminate();
-        this.tileWorker = undefined;
-      };
-      this.tileWorker = worker;
-      return worker;
+      for (let idx = 0; idx < poolSize; idx++) {
+        const worker = new Worker(new URL('../workers/earth-tile.worker', import.meta.url), {
+          type: 'module',
+        });
+        worker.onmessage = (event: MessageEvent<TileWorkerResponse>) => {
+          const msg = event.data;
+          if (!msg) return;
+          if (msg.epoch !== this.styleEpoch) {
+            if (msg.type === 'loaded') msg.bitmap.close();
+            return;
+          }
+          this.pendingWorkerByKey.delete(msg.key);
+
+          if (msg.type === 'loaded') {
+            this.handleWorkerResponse(msg);
+          } else if (msg.type === 'error') {
+            this.handleWorkerError(msg.key);
+          }
+        };
+        worker.onerror = () => {
+          this.workersFailed = true;
+          this.terminateWorkers();
+        };
+        this.workerPool.push(worker);
+      }
+      return this.workerPool;
     } catch {
+      this.workersFailed = true;
+      this.terminateWorkers();
       return null;
+    }
+  }
+
+  private dispatchCancelKeys(keys: string[]): void {
+    if (keys.length === 0 || this.workerPool.length === 0) return;
+
+    const buckets = new Map<number, string[]>();
+    for (const key of keys) {
+      const workerIdx = this.pendingWorkerByKey.get(key);
+      if (workerIdx === undefined) continue;
+      this.pendingWorkerByKey.delete(key);
+      let bucket = buckets.get(workerIdx);
+      if (!bucket) {
+        bucket = [];
+        buckets.set(workerIdx, bucket);
+      }
+      bucket.push(key);
+    }
+
+    for (const [workerIdx, workerKeys] of buckets.entries()) {
+      this.workerPool[workerIdx]?.postMessage({ type: 'cancel', keys: workerKeys });
     }
   }
 
   private buildTileUrls(
     z: number,
     tx: number,
-    ty: number
+    ty: number,
+    hdRetina: boolean
   ): { url: string; fallbackUrl?: string } {
     const esriUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`;
     if (!this.mapboxToken) {
       return { url: esriUrl };
     }
     const styleId = this.mapStyle === 'terrain' ? 'outdoors-v12' : 'satellite-streets-v12';
-    // Use HD @2x (1024px) tiles across all zooms when not on constrained 2G/Save-Data connections
-    const scaleSuffix = this.useRetina ? '@2x' : '';
+    const scaleSuffix = hdRetina ? '@2x' : '';
     const mapboxUrl = `https://api.mapbox.com/styles/v1/mapbox/${styleId}/tiles/512/${z}/${tx}/${ty}${scaleSuffix}?access_token=${encodeURIComponent(
       this.mapboxToken
     )}`;
-    return { url: mapboxUrl, fallbackUrl: esriUrl };
+    return { url: mapboxUrl, fallbackUrl: hdRetina ? undefined : esriUrl };
   }
 
-  private requestTile(z: number, tx: number, ty: number, key: string, nowMs: number): void {
-    const { url, fallbackUrl } = this.buildTileUrls(z, tx, ty);
+  private getPatchParams(z: number): { radius: number; segs: number } {
+    const radius = this.baseRadius + (z <= 5 ? 0.00038 : 0.00016) + z * 0.000005;
+    const segs = z <= 4 ? 22 : z <= 6 ? 16 : z <= 9 ? 10 : 6;
+    return { radius, segs };
+  }
+
+  private requestFastTile(z: number, tx: number, ty: number, key: string, nowMs: number): void {
+    const { url, fallbackUrl } = this.buildTileUrls(z, tx, ty, false);
     this.tiles.set(key, {
       key,
       z,
+      tx,
+      ty,
       loaded: false,
+      hdRequested: false,
+      hdLoaded: !this.useRetina || !this.mapboxToken,
       wanted: true,
       lastUsedMs: nowMs,
     });
 
-    const worker = this.ensureWorker();
-    if (worker) {
-      worker.postMessage({ type: 'request', key, url, fallbackUrl });
+    const pool = this.ensureWorkerPool();
+    if (pool && pool.length > 0) {
+      const workerIdx = this.nextWorkerIdx % pool.length;
+      this.nextWorkerIdx++;
+      const { radius, segs } = this.getPatchParams(z);
+      this.pendingWorkerByKey.set(key, workerIdx);
+      pool[workerIdx].postMessage({
+        type: 'request',
+        epoch: this.styleEpoch,
+        key,
+        url,
+        fallbackUrl,
+        z,
+        tx,
+        ty,
+        radius,
+        segs,
+        buildGeometry: true,
+      });
       return;
     }
 
     this.loadTileMainThreadFallback(z, tx, ty, key, url, fallbackUrl);
   }
 
-  private handleWorkerBitmap(key: string, bitmap: ImageBitmap): void {
-    const entry = this.tiles.get(key);
-    if (this.disposed || !entry) {
-      bitmap.close();
+  private requestHdUpgrade(entry: TileEntry): void {
+    const pool = this.ensureWorkerPool();
+    if (!pool || pool.length === 0) return;
+
+    entry.hdRequested = true;
+    const hdKey = `${entry.key}${HD_SUFFIX}`;
+    const { url } = this.buildTileUrls(entry.z, entry.tx, entry.ty, true);
+    const workerIdx = this.nextWorkerIdx % pool.length;
+    this.nextWorkerIdx++;
+    this.pendingWorkerByKey.set(hdKey, workerIdx);
+
+    pool[workerIdx].postMessage({
+      type: 'request',
+      epoch: this.styleEpoch,
+      key: hdKey,
+      url,
+      z: entry.z,
+      tx: entry.tx,
+      ty: entry.ty,
+      radius: this.baseRadius,
+      segs: 1,
+      buildGeometry: false,
+    });
+  }
+
+  private handleWorkerResponse(
+    msg: Extract<TileWorkerResponse, { type: 'loaded' }>
+  ): void {
+    if (msg.key.endsWith(HD_SUFFIX)) {
+      const baseKey = msg.key.slice(0, -HD_SUFFIX.length);
+      const entry = this.tiles.get(baseKey);
+      if (this.disposed || !entry || !entry.material || !entry.loaded) {
+        msg.bitmap.close();
+        return;
+      }
+
+      const oldTex = entry.texture;
+      const hiTex = new THREE.Texture(msg.bitmap);
+      this.configureTexture(hiTex);
+      entry.material.uniforms['uTileMap'].value = hiTex;
+      entry.texture = hiTex;
+      entry.hdLoaded = true;
+      entry.lastUsedMs = Date.now();
+
+      if (oldTex) {
+        const oldImg = oldTex.image;
+        oldTex.dispose();
+        if (typeof ImageBitmap !== 'undefined' && oldImg instanceof ImageBitmap) {
+          oldImg.close();
+        }
+      }
       return;
     }
 
-    const parts = key.split('/');
-    const z = Number(parts[0]);
-    const tx = Number(parts[1]);
-    const ty = Number(parts[2]);
+    const entry = this.tiles.get(msg.key);
+    if (this.disposed || !entry) {
+      msg.bitmap.close();
+      return;
+    }
 
-    const texture = new THREE.Texture(bitmap);
+    const texture = new THREE.Texture(msg.bitmap);
     this.configureTexture(texture);
-    this.mountTileMesh(entry, z, tx, ty, texture);
+
+    if (msg.positions && msg.normals && msg.uvs && msg.indices && msg.centerPt) {
+      this.mountTileFromWorkerBuffers(entry, texture, {
+        positions: msg.positions,
+        normals: msg.normals,
+        uvs: msg.uvs,
+        indices: msg.indices,
+        centerPt: msg.centerPt,
+      });
+    } else {
+      const { radius, segs } = this.getPatchParams(entry.z);
+      const patch = buildTilePatchBuffers(entry.z, entry.tx, entry.ty, radius, segs);
+      this.mountTileFromWorkerBuffers(entry, texture, patch);
+    }
+  }
+
+  private handleWorkerError(key: string): void {
+    if (key.endsWith(HD_SUFFIX)) {
+      const baseKey = key.slice(0, -HD_SUFFIX.length);
+      const entry = this.tiles.get(baseKey);
+      if (entry) {
+        entry.hdLoaded = true;
+      }
+      return;
+    }
+    this.recordTileError(key);
   }
 
   private loadTileMainThreadFallback(
@@ -511,7 +607,9 @@ export class EarthTileOverlay {
           texture.dispose();
           return;
         }
-        this.mountTileMesh(entry, z, tx, ty, texture);
+        const { radius, segs } = this.getPatchParams(z);
+        const patch = buildTilePatchBuffers(z, tx, ty, radius, segs);
+        this.mountTileFromWorkerBuffers(entry, texture, patch);
       },
       undefined,
       () => {
@@ -536,23 +634,17 @@ export class EarthTileOverlay {
     texture.needsUpdate = true;
   }
 
-  private mountTileMesh(
+  private mountTileFromWorkerBuffers(
     entry: TileEntry,
-    z: number,
-    tx: number,
-    ty: number,
-    texture: THREE.Texture
+    texture: THREE.Texture,
+    patch: TilePatchBuffers
   ): void {
-    const patchRadius =
-      this.baseRadius + (z <= 5 ? 0.00038 : 0.00016) + z * 0.000005;
-    const segs = z <= 4 ? 22 : z <= 6 ? 16 : z <= 9 ? 10 : 6;
-    const { geometry, centerPt } = buildOriginRelativeMercatorPatch(
-      z,
-      tx,
-      ty,
-      patchRadius,
-      segs
-    );
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(patch.positions, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(patch.normals, 3));
+    geometry.setAttribute('uv', new THREE.BufferAttribute(patch.uvs, 2));
+    geometry.setIndex(new THREE.BufferAttribute(patch.indices, 1));
+    geometry.computeBoundingSphere();
 
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -572,8 +664,8 @@ export class EarthTileOverlay {
     });
 
     const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(centerPt.x, centerPt.y, centerPt.z);
-    mesh.renderOrder = z;
+    mesh.position.set(patch.centerPt.x, patch.centerPt.y, patch.centerPt.z);
+    mesh.renderOrder = entry.z;
     mesh.visible = false;
     this.group.add(mesh);
 
@@ -600,10 +692,12 @@ export class EarthTileOverlay {
         cancelKeys.push(entry.key);
         this.tiles.delete(entry.key);
       }
+      if (entry.hdRequested && !entry.hdLoaded) {
+        entry.hdRequested = false;
+        cancelKeys.push(`${entry.key}${HD_SUFFIX}`);
+      }
     }
-    if (cancelKeys.length > 0 && this.tileWorker) {
-      this.tileWorker.postMessage({ type: 'cancel', keys: cancelKeys });
-    }
+    this.dispatchCancelKeys(cancelKeys);
   }
 
   private evictExcessTiles(): void {
@@ -617,13 +711,18 @@ export class EarthTileOverlay {
     });
 
     const removeCount = this.tiles.size - MAX_CACHED_TILES;
+    const cancelKeys: string[] = [];
     for (let i = 0; i < removeCount; i++) {
       const entry = sorted[i];
-      if (!entry.loaded && this.tileWorker) {
-        this.tileWorker.postMessage({ type: 'cancel', keys: [entry.key] });
+      if (!entry.loaded) {
+        cancelKeys.push(entry.key);
+      }
+      if (entry.hdRequested && !entry.hdLoaded) {
+        cancelKeys.push(`${entry.key}${HD_SUFFIX}`);
       }
       this.removeEntry(entry);
     }
+    this.dispatchCancelKeys(cancelKeys);
   }
 
   private removeEntry(entry: TileEntry): void {
@@ -642,11 +741,18 @@ export class EarthTileOverlay {
     this.tiles.delete(entry.key);
   }
 
+  private terminateWorkers(): void {
+    this.pendingWorkerByKey.clear();
+    for (const w of this.workerPool) {
+      w.postMessage({ type: 'cancelAll' });
+      w.terminate();
+    }
+    this.workerPool = [];
+  }
+
   dispose(): void {
     this.disposed = true;
-    this.tileWorker?.postMessage({ type: 'cancelAll' });
-    this.tileWorker?.terminate();
-    this.tileWorker = undefined;
+    this.terminateWorkers();
     this.neutralNormalTex.dispose();
 
     for (const entry of Array.from(this.tiles.values())) {

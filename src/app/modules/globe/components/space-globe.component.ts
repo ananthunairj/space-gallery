@@ -1143,8 +1143,16 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     }
   }
 
+  private getInitialCameraDistance(aspect: number): number {
+    return aspect < 1 ? Math.min(7.6, Math.max(5.2, 4.6 / Math.max(0.55, aspect))) : 5.2;
+  }
+
+  private getMaxCameraDistance(aspect: number): number {
+    return aspect < 1 ? 10.5 : 8.0;
+  }
+
   private shouldAutoRotate(camDist?: number): boolean {
-    const dist = camDist ?? this.camera?.position.length() ?? 3.1;
+    const dist = camDist ?? this.camera?.position.length() ?? 5.2;
     // Automatically pause Earth rotation once user starts zooming in so map tiles load cleanly
     return this.autoRotate && !this.hoveredNode && !this.pinnedLocation && dist >= 2.72;
   }
@@ -1409,7 +1417,12 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.camera = new THREE.PerspectiveCamera(42, aspect, 0.05, 140);
 
     const initialDir = latLonToCartesian(20, 72, 1);
-    this.camera.position.set(initialDir.x * 3.1, initialDir.y * 3.1, initialDir.z * 3.1);
+    const initialDist = this.getInitialCameraDistance(aspect);
+    this.camera.position.set(
+      initialDir.x * initialDist,
+      initialDir.y * initialDist,
+      initialDir.z * initialDist
+    );
 
     this.isMobileViewport = width < 768;
     this.orbitSegments = this.isMobileViewport ? 44 : 64;
@@ -1428,7 +1441,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
     this.controls.minDistance = 1.3506;
-    this.controls.maxDistance = aspect < 1 ? 8.5 : 6.5;
+    this.controls.maxDistance = this.getMaxCameraDistance(aspect);
     this.controls.zoomSpeed = this.isMobileViewport ? 1.15 : 0.85;
     this.controls.rotateSpeed = 0.6;
     this.controls.autoRotate = this.autoRotate;
@@ -2410,7 +2423,7 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     if (this.controls) {
-      this.controls.maxDistance = aspect < 1 ? 8.5 : 6.5;
+      this.controls.maxDistance = this.getMaxCameraDistance(aspect);
       this.controls.zoomSpeed = width < 768 ? 1.15 : 0.85;
     }
     this.renderer.setSize(width, height);
