@@ -46,8 +46,8 @@ import {
 import type { EarthTileOverlay } from './earth-tiles.helper';
 import type { GlobeRuntime } from './globe-runtime';
 
-const UTC_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-const UTC_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const LOCAL_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const LOCAL_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
 interface NetworkConnectionInfo {
   saveData?: boolean;
@@ -257,11 +257,11 @@ type AgencyFilter = 'ALL' | 'ISRO' | 'GLOBAL';
         <div class="hud-right-controls">
           <div
             class="solar-status-pill"
-            title="Live UTC date & time (network-calibrated against device clock) and Sun zenith (solar noon) coordinates"
+            title="Live local date, time, and Day / Noon / Night phase read directly from your browser clock"
           >
-            <span class="utc-clock">{{ utcClockLabel() }}</span>
+            <span class="utc-clock">{{ localClockLabel() }}</span>
             <span class="divider-dot">·</span>
-            <span>☀ Noon: {{ subsolarLabel() }}</span>
+            <span>{{ localDayPhaseLabel() }}</span>
           </div>
 
           <button
@@ -1022,8 +1022,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   readonly agencyFilter = signal<AgencyFilter>('ALL');
   readonly timeScale = signal<number>(1);
   readonly totalCount = signal<number>(this._satTracker.getSatelliteCount());
-  readonly utcClockLabel = signal<string>('');
-  readonly subsolarLabel = signal<string>('');
+  readonly localClockLabel = signal<string>('');
+  readonly localDayPhaseLabel = signal<string>('');
   readonly canvasReady = signal<boolean>(false);
   readonly webglUnavailable = signal<boolean>(false);
 
@@ -1078,7 +1078,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private simBaseWallMs = Date.now();
   private simBaseEpochMs = Date.now();
-  private networkUtcOffsetMs = 0;
+  private cachedTzOffsetMin: number | null = null;
+  private cachedTzAbbr = '';
   private lastDisplayedHudSec = -1;
   private lastSatUpdateMs = 0;
   private lastOrbitRefreshMs = 0;
@@ -1143,7 +1144,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   ngAfterViewInit(): void {
     if (!this.isBrowser) return;
 
-    this.syncNetworkUtcClock();
+    this.simBaseWallMs = Date.now();
+    this.simBaseEpochMs = this.simBaseWallMs;
     this.updateHudSolarSnapshot();
     this._ngZone.runOutsideAngular(() => {
       this.hudClockInterval = setInterval(() => {
@@ -1234,80 +1236,59 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
     });
   }
 
-  private getRealUtcMs(): number {
-    return Date.now() + this.networkUtcOffsetMs;
-  }
-
-  private formatUtcDateTimeLabel(utcDate: Date): string {
-    const weekday = UTC_WEEKDAYS[utcDate.getUTCDay()];
-    const day = String(utcDate.getUTCDate()).padStart(2, '0');
-    const month = UTC_MONTHS[utcDate.getUTCMonth()];
-    const hh = String(utcDate.getUTCHours()).padStart(2, '0');
-    const mm = String(utcDate.getUTCMinutes()).padStart(2, '0');
-    const ss = String(utcDate.getUTCSeconds()).padStart(2, '0');
-    return `${weekday}, ${day} ${month} · ${hh}:${mm}:${ss} UTC`;
-  }
-
-  private applyServerUtcSkew(estimatedServerUtcMs: number, toleranceMs: number): void {
-    if (!Number.isFinite(estimatedServerUtcMs) || this.destroyed) return;
-    const skewMs = estimatedServerUtcMs - Date.now();
-    if (Math.abs(skewMs) <= toleranceMs) return;
-
-    const prevReal = this.simBaseEpochMs;
-    this.networkUtcOffsetMs = skewMs;
-    if (this.timeScale() === 1) {
-      this.simBaseEpochMs = this.getRealUtcMs();
-      this.simBaseWallMs = Date.now();
-    } else {
-      this.simBaseEpochMs = prevReal + skewMs;
+  private getBrowserTimeZoneAbbr(date: Date): string {
+    const offsetMin = date.getTimezoneOffset();
+    if (this.cachedTzOffsetMin === offsetMin && this.cachedTzAbbr) {
+      return this.cachedTzAbbr;
     }
-    this.lastDisplayedHudSec = -1;
-    this.lastSolarUpdateMs = 0;
-    this._ngZone.run(() => this.updateHudSolarSnapshot());
+
+    let tz = '';
+    try {
+      tz =
+        new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })
+          .formatToParts(date)
+          .find((p) => p.type === 'timeZoneName')?.value ?? '';
+    } catch {
+      tz = '';
+    }
+
+    if (!tz) {
+      const eastMin = -offsetMin;
+      const sign = eastMin >= 0 ? '+' : '-';
+      const abs = Math.abs(eastMin);
+      const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+      const mm = String(abs % 60).padStart(2, '0');
+      tz = `UTC${sign}${hh}:${mm}`;
+    }
+
+    this.cachedTzOffsetMin = offsetMin;
+    this.cachedTzAbbr = tz;
+    return tz;
   }
 
-  private syncNetworkUtcClock(): void {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const t0 = performance.now();
+  private formatBrowserDateTimeLabel(date: Date): string {
+    const weekday = LOCAL_WEEKDAYS[date.getDay()];
+    const day = String(date.getDate()).padStart(2, '0');
+    const month = LOCAL_MONTHS[date.getMonth()];
+    const hh = String(date.getHours()).padStart(2, '0');
+    const mm = String(date.getMinutes()).padStart(2, '0');
+    const ss = String(date.getSeconds()).padStart(2, '0');
+    const tz = this.getBrowserTimeZoneAbbr(date);
+    return `${weekday}, ${day} ${month} · ${hh}:${mm}:${ss} ${tz}`;
+  }
 
-    fetch('https://timeapi.io/api/time/current/zone?timeZone=UTC', {
-      cache: 'no-store',
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status))))
-      .then((data: { dateTime?: string }) => {
-        clearTimeout(timer);
-        if (!data?.dateTime || this.destroyed) return;
-        const parsedMs = Date.parse(data.dateTime.slice(0, 23) + 'Z');
-        if (!Number.isFinite(parsedMs)) return;
-        const rttHalf = (performance.now() - t0) / 2;
-        this.applyServerUtcSkew(parsedMs + rttHalf, 1500);
-      })
-      .catch(() => {
-        clearTimeout(timer);
-        if (this.destroyed) return;
-        const fallbackT0 = performance.now();
-        fetch('/', { method: 'HEAD', cache: 'no-store' })
-          .then((res) => {
-            const headerDate = res.headers.get('date');
-            if (!headerDate) return;
-            const parsedServerMs = Date.parse(headerDate);
-            const rttHalf = (performance.now() - fallbackT0) / 2;
-            this.applyServerUtcSkew(parsedServerMs + rttHalf, 2500);
-          })
-          .catch(() => {
-            // Ignore offline/network probe errors and stay on device clock
-          });
-      });
+  private formatLocalDayPhase(date: Date): string {
+    const hour = date.getHours() + date.getMinutes() / 60;
+    if (hour >= 11.5 && hour < 13) return '☀ Noon';
+    if (hour >= 6 && hour < 18) return '☀ Day';
+    return '🌙 Night';
   }
 
   private updateHudSolarSnapshot(): void {
     const simDate = this.getSimulationDate();
     this.lastDisplayedHudSec = Math.floor(simDate.getTime() / 1000);
-    const sun = this._earthGeo.getSubsolarPoint(simDate);
-    this.utcClockLabel.set(this.formatUtcDateTimeLabel(simDate));
-    this.subsolarLabel.set(formatLatLon(sun.latDeg, sun.lonDeg, 1));
+    this.localClockLabel.set(this.formatBrowserDateTimeLabel(simDate));
+    this.localDayPhaseLabel.set(this.formatLocalDayPhase(simDate));
   }
 
   private getNetworkInfo(): NetworkConnectionInfo | undefined {
@@ -1345,8 +1326,8 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
   toggleTimeScale(): void {
     const nowWall = Date.now();
     const nextScale = this.timeScale() === 1 ? 60 : 1;
-    // Returning to 1x Real-Time snaps cleanly back to real live UTC instead of keeping simulated drift
-    this.simBaseEpochMs = nextScale === 1 ? this.getRealUtcMs() : this.getSimulationDate().getTime();
+    // Returning to 1x Real-Time snaps cleanly back to browser live time
+    this.simBaseEpochMs = nextScale === 1 ? nowWall : this.getSimulationDate().getTime();
     this.simBaseWallMs = nowWall;
     this.lastDisplayedHudSec = -1;
     this.lastSolarUpdateMs = 0;
@@ -2352,11 +2333,11 @@ export class SpaceGlobeComponent implements AfterViewInit, OnChanges, OnDestroy 
         const simSec = Math.floor(simDate.getTime() / 1000);
         if (simSec !== this.lastDisplayedHudSec) {
           this.lastDisplayedHudSec = simSec;
-          const clock = this.formatUtcDateTimeLabel(simDate);
-          const subsolar = formatLatLon(sun.latDeg, sun.lonDeg, 1);
+          const clock = this.formatBrowserDateTimeLabel(simDate);
+          const dayPhase = this.formatLocalDayPhase(simDate);
           this._ngZone.run(() => {
-            this.utcClockLabel.set(clock);
-            this.subsolarLabel.set(subsolar);
+            this.localClockLabel.set(clock);
+            this.localDayPhaseLabel.set(dayPhase);
           });
         }
       }
